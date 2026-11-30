@@ -1,7 +1,8 @@
 # Calling Assist – Spec
 
 Status 2026-11-30: proof of concept on the branch `poc/assist-line`, the green path only (step 1), tested against a
-FRITZ!Box played over UDP on localhost (`tests/ha/test_line.py`); not tried against a real FRITZ!Box yet. Scenarios: [line.feature](line.feature).
+FRITZ!Box played over UDP on localhost (`tests/ha/test_line.py`); not tried against a real FRITZ!Box yet
+([how to try it](../line-test.md)). Scenarios: [line.feature](line.feature).
 
 ## Goal
 
