@@ -47,5 +47,7 @@ rules are Mira's.
 
 - **Semantic versioning** in `manifest.json`: a patch for fixes, a minor version for features and changed
   configuration. Every live change gets a new version.
+- **A release is a tag** `vX.Y.Z` on `main` with the version of `manifest.json`; the workflow `release.yml` makes
+  the GitHub release from it. No release by hand.
 - **`scripts/check.sh` before every push** (pytest with the scenario check, hassfest).
 - Push and tags only to `origin` (miraassist).

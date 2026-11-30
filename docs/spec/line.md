@@ -94,6 +94,11 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 - Whether the box's `INVITE` reaches the integration in a Docker bridge network (it does on Home Assistant OS).
 - Sound quality through a mobile network (8 kHz); G.722 for calls from FRITZ!Fons.
 - Barge-in: the caller's audio while Mira speaks is dropped.
+- Mira treats the line as one of her satellites (an `assist_satellite` with a device; checked against mira-app
+  2026-11-30). What she sends to a satellite later fails at the line, which supports neither `announce` nor
+  `start_conversation`: a reminder set during a call (step 4, as an error with a trace; step 6 when the line can call
+  out), and playing a message from the answering machine during the call, which goes to the satellite's media
+  player, which the line has not (step 4).
 - More than one line (2026-11-30: kept at one for now): a second IP phone on another pipeline would need its own user,
   password and allowed numbers. Home Assistant's way are config subentries, one per line with its own device; a text
   entity at the device is ruled out, as it would put the numbers in a state.
