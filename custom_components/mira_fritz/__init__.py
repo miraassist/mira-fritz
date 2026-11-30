@@ -1,8 +1,13 @@
 """Mira FRITZ!Box: a FRITZ!Box's phone book, answering machines and missed
-calls in Home Assistant (docs/spec/fritz.md)."""
+calls in Home Assistant (docs/spec/fritz.md); and an IP phone at the box that
+answers with Assist (docs/spec/line.md)."""
 
 from __future__ import annotations
 
+import asyncio
+import socket
+
+from homeassistant.components.network import async_get_source_ip
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
@@ -10,12 +15,13 @@ from homeassistant.helpers.typing import ConfigType
 
 from .box import Box
 from .callmonitor import CallMonitor
-from .const import DOMAIN
+from .const import CONF_LINE_PASSWORD, CONF_LINE_USER, DOMAIN
 from .coordinator import FritzConfigEntry, FritzCoordinator
 from .media_source import MessageView
 from .services import async_register_services
+from .sip import SipLine
 
-PLATFORMS = [Platform.EVENT, Platform.SENSOR]
+PLATFORMS = [Platform.ASSIST_SATELLITE, Platform.EVENT, Platform.SELECT, Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
@@ -31,12 +37,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: FritzConfigEntry) -> boo
     await coordinator.async_load()
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
+    if entry.options.get(CONF_LINE_USER) and entry.options.get(CONF_LINE_PASSWORD):
+        coordinator.line = await _start_line(hass, entry)
+        entry.async_on_unload(coordinator.line.stop)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     # Told after a call instead of asking every minute (fritz.md).
     monitor = CallMonitor(entry.data[CONF_HOST], coordinator.monitor_connected, coordinator.call_ended)
     monitor.start(hass)
     entry.async_on_unload(monitor.stop)
+    entry.async_on_unload(entry.add_update_listener(_options_changed))
     return True
+
+
+async def _start_line(hass: HomeAssistant, entry: FritzConfigEntry) -> SipLine:
+    """Registers the box's IP phone (line.md, Registering)."""
+    host = entry.data[CONF_HOST]
+    infos = await asyncio.get_running_loop().getaddrinfo(host, None, family=socket.AF_INET)
+    box_ip = infos[0][4][0]
+    local_ip = await async_get_source_ip(hass, target_ip=box_ip)
+    line = SipLine(box_ip, entry.options[CONF_LINE_USER], entry.options[CONF_LINE_PASSWORD], local_ip)
+    await line.start()
+    return line
+
+
+async def _options_changed(hass: HomeAssistant, entry: FritzConfigEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: FritzConfigEntry) -> bool:

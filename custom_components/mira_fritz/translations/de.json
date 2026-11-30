@@ -27,12 +27,16 @@
   "options": {
     "step": {
       "init": {
-        "title": "Telefonbücher",
+        "title": "Telefonbücher und Telefon für Assist",
         "data": {
-          "phonebooks": "Telefonbücher"
+          "phonebooks": "Telefonbücher",
+          "line_user": "Benutzername des IP-Telefons",
+          "line_password": "Kennwort des IP-Telefons"
         },
         "data_description": {
-          "phonebooks": "Aus welchen Telefonbüchern der FRITZ!Box Namen gesucht werden."
+          "phonebooks": "Aus welchen Telefonbüchern der FRITZ!Box Namen gesucht werden.",
+          "line_user": "Damit man Assist anrufen kann: lege in der FRITZ!Box ein IP-Telefon an (Telefonie → Telefoniegeräte → Neues Gerät einrichten → Telefon → LAN/WLAN) und trage hier seinen Benutzernamen ein. Leer: kein Telefon.",
+          "line_password": "Das Kennwort, das du dem IP-Telefon in der FRITZ!Box gegeben hast."
         }
       }
     },
@@ -59,6 +63,14 @@
               "missed_call": "Verpasster Anruf"
             }
           }
+        }
+      }
+    },
+    "select": {
+      "pipeline": {
+        "name": "Assistent",
+        "state": {
+          "preferred": "bevorzugt"
         }
       }
     }
@@ -170,6 +182,11 @@
     },
     "no_ids": {
       "message": "Welche Nachrichten? Gib ihre IDs an."
+    }
+  },
+  "device": {
+    "line": {
+      "name": "Telefon für Assist"
     }
   }
 }

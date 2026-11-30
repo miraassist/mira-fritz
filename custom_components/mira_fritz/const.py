@@ -6,6 +6,9 @@ DOMAIN = "mira_fritz"
 # The address a FRITZ!Box has out of the box.
 DEFAULT_HOST = "192.168.178.1"
 CONF_PHONEBOOKS = "phonebooks"
+# The box's IP phone that answers with Assist (docs/spec/line.md).
+CONF_LINE_USER = "line_user"
+CONF_LINE_PASSWORD = "line_password"
 # Asking the box: every minute while its call monitor is not there, as a
 # safety net while it is (fritz.md, Told, not asked).
 SCAN_INTERVAL = timedelta(seconds=60)

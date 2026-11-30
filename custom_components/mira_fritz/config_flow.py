@@ -10,10 +10,16 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import callback
-from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig
+from homeassistant.helpers.selector import (
+    SelectSelector,
+    SelectSelectorConfig,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 
 from .box import Box, CannotConnect, LoginRefused, MissingRight
-from .const import CONF_PHONEBOOKS, DEFAULT_HOST, DOMAIN
+from .const import CONF_LINE_PASSWORD, CONF_LINE_USER, CONF_PHONEBOOKS, DEFAULT_HOST, DOMAIN
 
 
 async def _check(hass, data: dict[str, Any]) -> str | None:
@@ -72,7 +78,14 @@ class MiraFritzOptionsFlow(OptionsFlow):
             {
                 vol.Optional(CONF_PHONEBOOKS, default=chosen): SelectSelector(
                     SelectSelectorConfig(options=names, multiple=True)
-                )
+                ),
+                # The box's IP phone that answers with Assist (line.md, Setting up).
+                vol.Optional(
+                    CONF_LINE_USER, description={"suggested_value": self.config_entry.options.get(CONF_LINE_USER)}
+                ): str,
+                vol.Optional(
+                    CONF_LINE_PASSWORD, description={"suggested_value": self.config_entry.options.get(CONF_LINE_PASSWORD)}
+                ): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)

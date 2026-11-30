@@ -1,0 +1,156 @@
+"""The phone line as an Assist satellite (docs/spec/line.md): each call taken
+runs the satellite's pipeline on the caller's voice and speaks the answer
+into the call, turn after turn, until the caller hangs up."""
+
+from __future__ import annotations
+
+import asyncio
+from array import array
+from collections.abc import AsyncIterator
+import io
+import logging
+import math
+import sys
+import wave
+
+from homeassistant.components import tts
+from homeassistant.components.assist_pipeline import PipelineEvent, PipelineEventType
+from homeassistant.components.assist_satellite import (
+    AssistSatelliteConfiguration,
+    AssistSatelliteEntity,
+    AssistSatelliteEntityDescription,
+)
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+
+from .const import DOMAIN
+from .coordinator import FritzConfigEntry
+from .sip import Call
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def line_device(entry: FritzConfigEntry) -> DeviceInfo:
+    return DeviceInfo(
+        identifiers={(DOMAIN, f"{entry.entry_id}_line")},
+        translation_key="line",
+        manufacturer="Mira",
+        via_device=(DOMAIN, entry.entry_id),
+    )
+
+
+def _tone() -> bytes:
+    """"Speak now": 120 ms of 440 Hz at 16 kHz."""
+    samples = array("h", (int(6000 * math.sin(2 * math.pi * 440 * i / 16000)) for i in range(1920)))
+    if sys.byteorder == "big":
+        samples.byteswap()
+    return samples.tobytes()
+
+
+TONE = _tone()
+
+
+async def async_setup_entry(
+    hass: HomeAssistant, entry: FritzConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
+) -> None:
+    if entry.runtime_data.line is not None:
+        async_add_entities([LineSatellite(entry)])
+
+
+class LineSatellite(AssistSatelliteEntity):
+    """The satellite behind the box's IP phone."""
+
+    entity_description = AssistSatelliteEntityDescription(key="assist_satellite")
+    _attr_has_entity_name = True
+    _attr_name = None
+    _attr_icon = "mdi:phone-in-talk"
+
+    def __init__(self, entry: FritzConfigEntry) -> None:
+        super().__init__()
+        self._entry = entry
+        self._attr_unique_id = f"{entry.entry_id}_line"
+        self._attr_device_info = line_device(entry)
+        self._attr_tts_options = {
+            tts.ATTR_PREFERRED_FORMAT: "wav",
+            tts.ATTR_PREFERRED_SAMPLE_RATE: 16000,
+            tts.ATTR_PREFERRED_SAMPLE_CHANNELS: 1,
+            tts.ATTR_PREFERRED_SAMPLE_BYTES: 2,
+        }
+        self._call: Call | None = None
+        self._task: asyncio.Task | None = None
+        self._turn_done = asyncio.Event()
+        self._speaking = False
+
+    @property
+    def pipeline_entity_id(self) -> str | None:
+        return er.async_get(self.hass).async_get_entity_id("select", DOMAIN, f"{self._entry.entry_id}_line-pipeline")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._entry.runtime_data.line.on_call = self._call_taken
+
+    async def async_will_remove_from_hass(self) -> None:
+        self._entry.runtime_data.line.on_call = lambda _call: None
+        await super().async_will_remove_from_hass()
+
+    @callback
+    def async_get_configuration(self) -> AssistSatelliteConfiguration:
+        raise NotImplementedError
+
+    async def async_set_configuration(self, config: AssistSatelliteConfiguration) -> None:
+        raise NotImplementedError
+
+    @callback
+    def _call_taken(self, call: Call) -> None:
+        self._call = call
+        self._task = self._entry.async_create_background_task(self.hass, self._converse(call), "mira_fritz line")
+        call.on_end.append(self._hung_up)
+
+    @callback
+    def _hung_up(self) -> None:
+        if self._task:
+            self._task.cancel()
+            self._task = None
+        self._call = None
+
+    async def _converse(self, call: Call) -> None:
+        while not call.ended.is_set():
+            heard: asyncio.Queue[bytes] = asyncio.Queue()
+            call.rtp.heard = lambda pcm: None  # nothing while the tone plays
+            await call.rtp.play(TONE)
+            call.rtp.heard = heard.put_nowait
+            self._turn_done.clear()
+            self._speaking = False
+            await self.async_accept_pipeline_from_satellite(audio_stream=_stream(heard))
+            await self._turn_done.wait()
+            call.rtp.heard = lambda pcm: None
+
+    def on_pipeline_event(self, event: PipelineEvent) -> None:
+        if event.type is PipelineEventType.TTS_END:
+            output = (event.data or {}).get("tts_output") or {}
+            stream = tts.async_get_stream(self.hass, output["token"]) if output.get("token") else None
+            if stream is not None and self._call is not None:
+                self._speaking = True
+                self._entry.async_create_background_task(self.hass, self._speak(self._call, stream), "mira_fritz tts")
+        elif event.type is PipelineEventType.ERROR:
+            _LOGGER.info("the line's pipeline ended with %s", (event.data or {}).get("code"))
+        elif event.type is PipelineEventType.RUN_END and not self._speaking:
+            self._turn_done.set()
+
+    async def _speak(self, call: Call, stream: tts.ResultStream) -> None:
+        try:
+            data = b"".join([chunk async for chunk in stream.async_stream_result()])
+            with wave.open(io.BytesIO(data), "rb") as wav:
+                pcm = wav.readframes(wav.getnframes())
+            await call.rtp.play(pcm)
+        finally:
+            self._speaking = False
+            self.tts_response_finished()
+            self._turn_done.set()
+
+
+async def _stream(heard: asyncio.Queue[bytes]) -> AsyncIterator[bytes]:
+    while True:
+        yield await heard.get()

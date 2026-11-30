@@ -3,3 +3,12 @@
 # fritzconnection at least the version core's fritz pins (the manifest asks for >=). Bump together.
 pytest-homeassistant-custom-component==0.13.372
 fritzconnection==1.15.1
+# What Home Assistant's assist_pipeline, assist_satellite, conversation and tts need in tests (the phone line, line.md).
+pymicro-vad==1.0.1
+pyspeex-noise==1.0.2
+hassil==3.12.1
+gazetteer-matcher==1.1.0
+home-assistant-intents==2026.10.6
+mutagen==1.48.1
+ha-ffmpeg==3.2.2
+ifaddr==0.2.0

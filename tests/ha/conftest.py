@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.mira_fritz.box import Call, Contact, Message
@@ -79,7 +80,9 @@ class FakeBox:
 
 
 @pytest.fixture(autouse=True)
-def custom(enable_custom_integrations):
+async def custom(hass, enable_custom_integrations):
+    # Assist's conversation (a dependency of the phone line) needs Home Assistant's core component.
+    assert await async_setup_component(hass, "homeassistant", {})
     yield
 
 

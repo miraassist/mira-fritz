@@ -27,12 +27,16 @@
   "options": {
     "step": {
       "init": {
-        "title": "Phone books",
+        "title": "Phone books and phone for Assist",
         "data": {
-          "phonebooks": "Phone books"
+          "phonebooks": "Phone books",
+          "line_user": "IP phone's user name",
+          "line_password": "IP phone's password"
         },
         "data_description": {
-          "phonebooks": "Which of the FRITZ!Box's phone books names are looked up in."
+          "phonebooks": "Which of the FRITZ!Box's phone books names are looked up in.",
+          "line_user": "To call Assist: add an IP phone in the FRITZ!Box (Telephony → Telephony Devices → Configure New Device → Telephone → LAN/WLAN) and enter its user name here. Empty: no phone.",
+          "line_password": "The password you gave the IP phone in the FRITZ!Box."
         }
       }
     },
@@ -59,6 +63,14 @@
               "missed_call": "Missed call"
             }
           }
+        }
+      }
+    },
+    "select": {
+      "pipeline": {
+        "name": "[%key:component::assist_pipeline::entity::select::pipeline::name%]",
+        "state": {
+          "preferred": "[%key:component::assist_pipeline::entity::select::pipeline::state::preferred%]"
         }
       }
     }
@@ -170,6 +182,11 @@
     },
     "no_ids": {
       "message": "Which messages? Give their ids."
+    }
+  },
+  "device": {
+    "line": {
+      "name": "Phone for Assist"
     }
   }
 }

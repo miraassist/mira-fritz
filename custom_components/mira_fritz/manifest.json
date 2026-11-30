@@ -6,8 +6,12 @@
   ],
   "config_flow": true,
   "dependencies": [
+    "assist_pipeline",
+    "assist_satellite",
     "http",
-    "media_source"
+    "media_source",
+    "network",
+    "tts"
   ],
   "documentation": "https://github.com/miraassist/mira-fritz",
   "integration_type": "hub",

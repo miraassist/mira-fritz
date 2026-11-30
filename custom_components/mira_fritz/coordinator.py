@@ -27,6 +27,7 @@ from .const import (
     UNKNOWN,
     UNKNOWN_DEFAULT,
 )
+from .sip import SipLine
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,6 +49,8 @@ class FritzCoordinator(DataUpdateCoordinator[FritzData]):
     def __init__(self, hass: HomeAssistant, entry: FritzConfigEntry, box: Box) -> None:
         super().__init__(hass, _LOGGER, config_entry=entry, name=DOMAIN, update_interval=SCAN_INTERVAL)
         self.box = box
+        # The IP phone at the box (line.md); None while it is not set up.
+        self.line: SipLine | None = None
         self._store: Store[dict[str, Any]] = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
         # The newest call id when the missed calls were last seen; None
         # until the first read sets it, so nothing is new at the start.
