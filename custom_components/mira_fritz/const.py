@@ -9,6 +9,8 @@ CONF_PHONEBOOKS = "phonebooks"
 # The box's IP phone that answers with Assist (docs/spec/line.md).
 CONF_LINE_USER = "line_user"
 CONF_LINE_PASSWORD = "line_password"
+# Who may call it from outside, one number per line; internal calls always may (line.md, Who may call).
+CONF_LINE_ALLOWED = "line_allowed"
 # Asking the box: every minute while its call monitor is not there, as a
 # safety net while it is (fritz.md, Told, not asked).
 SCAN_INTERVAL = timedelta(seconds=60)

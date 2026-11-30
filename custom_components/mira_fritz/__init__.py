@@ -15,11 +15,11 @@ from homeassistant.helpers.typing import ConfigType
 
 from .box import Box
 from .callmonitor import CallMonitor
-from .const import CONF_LINE_PASSWORD, CONF_LINE_USER, DOMAIN
+from .const import CONF_LINE_ALLOWED, CONF_LINE_PASSWORD, CONF_LINE_USER, DOMAIN
 from .coordinator import FritzConfigEntry, FritzCoordinator
 from .media_source import MessageView
 from .services import async_register_services
-from .sip import SipLine
+from .sip import SipLine, allowed_numbers
 
 PLATFORMS = [Platform.ASSIST_SATELLITE, Platform.EVENT, Platform.SELECT, Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -55,7 +55,8 @@ async def _start_line(hass: HomeAssistant, entry: FritzConfigEntry) -> SipLine:
     infos = await asyncio.get_running_loop().getaddrinfo(host, None, family=socket.AF_INET)
     box_ip = infos[0][4][0]
     local_ip = await async_get_source_ip(hass, target_ip=box_ip)
-    line = SipLine(box_ip, entry.options[CONF_LINE_USER], entry.options[CONF_LINE_PASSWORD], local_ip)
+    allowed = allowed_numbers(entry.options.get(CONF_LINE_ALLOWED, ""))
+    line = SipLine(box_ip, entry.options[CONF_LINE_USER], entry.options[CONF_LINE_PASSWORD], local_ip, allowed)
     await line.start()
     return line
 

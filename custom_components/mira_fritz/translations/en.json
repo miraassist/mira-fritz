@@ -31,12 +31,14 @@
         "data": {
           "phonebooks": "Phone books",
           "line_user": "IP phone's user name",
-          "line_password": "IP phone's password"
+          "line_password": "IP phone's password",
+          "line_allowed": "Numbers allowed to call from outside"
         },
         "data_description": {
           "phonebooks": "Which of the FRITZ!Box's phone books names are looked up in.",
           "line_user": "To call Assist: add an IP phone in the FRITZ!Box (Telephony → Telephony Devices → Configure New Device → Telephone → LAN/WLAN) and enter its user name here. Empty: no phone.",
-          "line_password": "The password you gave the IP phone in the FRITZ!Box."
+          "line_password": "The password you gave the IP phone in the FRITZ!Box.",
+          "line_allowed": "Who may call Assist from outside: one number per line, for example 0171 1234567 or +49 171 1234567. Calls from phones in the house always get through. Empty: Assist can only be called from inside the house."
         }
       }
     },

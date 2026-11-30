@@ -1,5 +1,6 @@
-"""The phone line (docs/spec/line.md, step 1): a FRITZ!Box played over UDP on
-localhost registers the line, calls it, speaks into it and hangs up."""
+"""The phone line (docs/spec/line.md, steps 1 to 3): a FRITZ!Box played over
+UDP on localhost registers the line, calls it from inside or outside, hears it
+ring and greet, speaks into it and hangs up."""
 
 from __future__ import annotations
 
@@ -7,6 +8,7 @@ import asyncio
 import hashlib
 import io
 import re
+from types import SimpleNamespace
 import wave
 
 from homeassistant.components.assist_pipeline import PipelineEvent, PipelineEventType
@@ -14,14 +16,16 @@ from homeassistant.helpers import entity_registry as er
 import pytest
 
 from custom_components.mira_fritz import g711
-from custom_components.mira_fritz.assist_satellite import LineSatellite
-from custom_components.mira_fritz.const import CONF_LINE_PASSWORD, CONF_LINE_USER, CONF_PHONEBOOKS
-from custom_components.mira_fritz.sip import Message, SipLine
+from custom_components.mira_fritz.assist_satellite import LineSatellite, greeting
+from custom_components.mira_fritz.const import CONF_LINE_ALLOWED, CONF_LINE_PASSWORD, CONF_LINE_USER, CONF_PHONEBOOKS
+from custom_components.mira_fritz.sip import Message, SipLine, allowed_numbers, caller_name
 
 from .conftest import setup
 
 LOCAL = "127.0.0.1"
 USER, PASSWORD = "mira620", "geheim"
+# Written as a user might; the box names the caller 01711234567.
+ALLOWED = allowed_numbers("+49 171 1234567")
 # real time: every wait for a datagram on localhost is bounded by this.
 WAIT = 2
 
@@ -63,10 +67,12 @@ class FakeBox(asyncio.DatagramProtocol):
         head.append(("contact", msg.get("contact") + ";expires=1800"))
         self.transport.sendto(Message("SIP/2.0 200 OK", head).encode(), addr)
 
-    def request(self, method: str, line: SipLine, call_id: str = "call-1", body: str = "") -> None:
+    def request(
+        self, method: str, line: SipLine, call_id: str = "call-1", body: str = "", caller: str = "**610"
+    ) -> None:
         head = [
             ("via", f"SIP/2.0/UDP {LOCAL}:{self.transport.get_extra_info('sockname')[1]};branch=z9hG4bK{method}"),
-            ("from", "<sip:**610@fritz.box>;tag=caller"),
+            ("from", f"<sip:{caller}@fritz.box>;tag=caller"),
             ("to", f"<sip:{USER}@{LOCAL}>"),
             ("call-id", call_id),
             ("cseq", f"1 {method}"),
@@ -77,6 +83,12 @@ class FakeBox(asyncio.DatagramProtocol):
 
     async def reply(self) -> Message:
         msg, _ = await asyncio.wait_for(self.inbox.get(), WAIT)
+        return msg
+
+    async def final(self) -> Message:
+        """The final answer to a request, after any 1xx."""
+        while (msg := await self.reply()).status < 200:
+            pass
         return msg
 
 
@@ -107,16 +119,16 @@ async def fritz(socket_enabled):
     media.transport.close()
 
 
-async def line_at(box: FakeBox) -> SipLine:
-    line = SipLine(LOCAL, USER, PASSWORD, LOCAL, box_port=box.transport.get_extra_info("sockname")[1])
+async def line_at(box: FakeBox, allowed: frozenset[str] = ALLOWED) -> SipLine:
+    line = SipLine(LOCAL, USER, PASSWORD, LOCAL, allowed, box_port=box.transport.get_extra_info("sockname")[1])
     await line.start()
     await asyncio.wait_for(line.registered.wait(), WAIT)
     return line
 
 
-async def take_call(box: FakeBox, media: FakeMedia, line: SipLine) -> Message:
-    box.request("INVITE", line, body=offer(media.transport.get_extra_info("sockname")[1]))
-    ok = await box.reply()
+async def take_call(box: FakeBox, media: FakeMedia, line: SipLine, caller: str = "**610") -> Message:
+    box.request("INVITE", line, body=offer(media.transport.get_extra_info("sockname")[1]), caller=caller)
+    ok = await box.final()
     box.request("ACK", line)
     return ok
 
@@ -139,6 +151,118 @@ async def test_LN02_a_call_is_taken_with_a_codec_of_the_offer(fritz):
     call = await asyncio.wait_for(taken.get(), WAIT)
     assert call.rtp.codec == g711.PCMA
     line.stop()
+
+
+async def test_LN05_a_phone_in_the_house_may_always_call(fritz):
+    box, media = fritz
+    line = await line_at(box, allowed=frozenset())
+    assert (await take_call(box, media, line, caller="**610")).status == 200
+    line.stop()
+
+
+async def test_LN06_an_allowed_number_may_call_in_any_of_its_forms(fritz):
+    box, media = fritz
+    assert allowed_numbers("0171 1234567\n0049-171-1234567, +49 (171) 1234567") == {"01711234567"}
+    assert allowed_numbers("+43 664 1234567") == {"00436641234567"}
+    line = await line_at(box)
+    assert (await take_call(box, media, line, caller="01711234567")).status == 200
+    line.stop()
+
+
+async def test_LN07_anyone_else_hears_busy(fritz):
+    box, media = fritz
+    line = await line_at(box)
+    taken: list = []
+    line.on_call = taken.append
+    port = media.transport.get_extra_info("sockname")[1]
+    for n, caller in enumerate(("01719999999", "anonymous")):
+        box.request("INVITE", line, call_id=f"call-{n}", body=offer(port), caller=caller)
+        assert (await box.reply()).status == 486
+    assert not taken and line._call is None and not line._pending
+    line.stop()
+
+
+async def test_LN08_the_allowed_numbers_are_set_in_the_options(hass, box, entry, monkeypatch):
+    started: list[SipLine] = []
+
+    class Line(SipLine):
+        async def start(self) -> None:
+            started.append(self)
+
+    async def source_ip(hass_, target_ip):
+        return LOCAL
+
+    monkeypatch.setattr("custom_components.mira_fritz.SipLine", Line)
+    monkeypatch.setattr("custom_components.mira_fritz.async_get_source_ip", source_ip)
+    hass.config_entries.async_update_entry(
+        entry,
+        options={
+            CONF_PHONEBOOKS: ["Telefonbuch"],
+            CONF_LINE_USER: USER,
+            CONF_LINE_PASSWORD: PASSWORD,
+            CONF_LINE_ALLOWED: "0171 1234567\n+49 30 123456",
+        },
+    )
+    await setup(hass, entry)
+    assert started[0].allowed == {"01711234567", "030123456"}
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_LN09_it_rings_until_the_greeting_is_ready(fritz):
+    box, media = fritz
+    line = await line_at(box)
+    ready = asyncio.Event()
+    ringing: list = []
+
+    async def on_ring(call):
+        ringing.append(call)
+        await ready.wait()
+
+    line.on_ring = on_ring
+    box.request("INVITE", line, body=offer(media.transport.get_extra_info("sockname")[1]), caller="01711234567")
+    assert (await box.reply()).status == 180
+    await asyncio.wait_for(_until(lambda: ringing), WAIT)
+    assert box.inbox.empty()  # not taken while the greeting is made
+    ready.set()
+    assert (await box.reply()).status == 200
+    line.stop()
+
+
+def test_LN10_the_greeting_names_a_caller_from_outside():
+    outside = Message("INVITE sip:x SIP/2.0", [("from", '"Stefan" <sip:01711234567@fritz.box>;tag=a')])
+    inside = Message("INVITE sip:x SIP/2.0", [("from", '"Wohnzimmer" <sip:**610@fritz.box>;tag=b')])
+    withheld = Message("INVITE sip:x SIP/2.0", [("from", "<sip:anonymous@fritz.box>;tag=c")])
+    assert [caller_name(m) for m in (outside, inside, withheld)] == ["Stefan", "", ""]
+    assert greeting("de", "Stefan") == "Hallo Stefan, was kann ich für dich tun?"
+    assert greeting("de-DE", "") == "Hallo, was kann ich für dich tun?"
+    assert greeting("en", "") == "Hello, what can I do for you?"
+    assert greeting("fr", "Anne") == "Hello Anne, what can I do for you?"
+
+
+async def test_LN11_the_greeting_is_spoken_first_then_the_line_listens(hass, box, entry, fritz, monkeypatch):
+    sip_box, media = fritz
+    said: list[str] = []
+    listening = asyncio.Event()
+
+    async def start_conversation(self, start_message=None, preannounce=True, **kwargs):
+        said.append(start_message)
+        await self.async_start_conversation(SimpleNamespace(tts_token="greeting"))
+
+    async def accept(self, audio_stream, **kwargs):
+        listening.set()
+        await anext(audio_stream)
+
+    monkeypatch.setattr(LineSatellite, "async_internal_start_conversation", start_conversation)
+    line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    assert (await take_call(sip_box, media, line)).status == 200
+    await asyncio.wait_for(listening.wait(), WAIT)
+    assert said == ["Hello, what can I do for you?"]  # the test's pipeline speaks English; inside: no name
+    first = await asyncio.wait_for(media.packets.get(), WAIT)
+    assert len(set(first[12:])) == 1  # the greeting's even audio, not the tone's sine
+    line._call.end()
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
 
 
 def _wav(seconds: float) -> bytes:

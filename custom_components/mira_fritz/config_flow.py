@@ -1,5 +1,6 @@
 """Setting up: address (the factory one filled in), user and password; the
-login is tried, and what is wrong is said. Options: which phone books."""
+login is tried, and what is wrong is said. Options: which phone books; the
+IP phone for Assist and who may call it from outside (line.md)."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from homeassistant.helpers.selector import (
 )
 
 from .box import Box, CannotConnect, LoginRefused, MissingRight
-from .const import CONF_LINE_PASSWORD, CONF_LINE_USER, CONF_PHONEBOOKS, DEFAULT_HOST, DOMAIN
+from .const import CONF_LINE_ALLOWED, CONF_LINE_PASSWORD, CONF_LINE_USER, CONF_PHONEBOOKS, DEFAULT_HOST, DOMAIN
 
 
 async def _check(hass, data: dict[str, Any]) -> str | None:
@@ -86,6 +87,10 @@ class MiraFritzOptionsFlow(OptionsFlow):
                 vol.Optional(
                     CONF_LINE_PASSWORD, description={"suggested_value": self.config_entry.options.get(CONF_LINE_PASSWORD)}
                 ): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
+                # Who may call it from outside (line.md, Who may call).
+                vol.Optional(
+                    CONF_LINE_ALLOWED, description={"suggested_value": self.config_entry.options.get(CONF_LINE_ALLOWED)}
+                ): TextSelector(TextSelectorConfig(multiline=True)),
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)

@@ -31,12 +31,14 @@
         "data": {
           "phonebooks": "Telefonbücher",
           "line_user": "Benutzername des IP-Telefons",
-          "line_password": "Kennwort des IP-Telefons"
+          "line_password": "Kennwort des IP-Telefons",
+          "line_allowed": "Erlaubte Rufnummern von außen"
         },
         "data_description": {
           "phonebooks": "Aus welchen Telefonbüchern der FRITZ!Box Namen gesucht werden.",
           "line_user": "Damit man Assist anrufen kann: lege in der FRITZ!Box ein IP-Telefon an (Telefonie → Telefoniegeräte → Neues Gerät einrichten → Telefon → LAN/WLAN) und trage hier seinen Benutzernamen ein. Leer: kein Telefon.",
-          "line_password": "Das Kennwort, das du dem IP-Telefon in der FRITZ!Box gegeben hast."
+          "line_password": "Das Kennwort, das du dem IP-Telefon in der FRITZ!Box gegeben hast.",
+          "line_allowed": "Wer Assist von außen anrufen darf: eine Nummer pro Zeile, zum Beispiel 0171 1234567 oder +49 171 1234567. Anrufe von Telefonen im Haus kommen immer durch. Leer: Assist ist nur aus dem Haus erreichbar."
         }
       }
     },

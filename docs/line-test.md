@@ -35,7 +35,8 @@ FRITZ!Box. It covers only the green path; what to watch for is listed at the end
 ## 3. Setting up the line
 
 1. Settings → Devices & services → Mira FRITZ!Box → Configure.
-2. Enter the IP phone's user name and password, save. The integration reloads.
+2. Enter the IP phone's user name and password and, for calls from outside, the numbers allowed to call (one per
+   line), save. The integration reloads.
 3. In the log: `registered at the FRITZ!Box as IP phone <user> for <n> s`. In the box, Telefoniegeräte shows the
    IP phone as registered.
 4. The new device "Phone for Assist" → its select "Assistant": choose the pipeline to call.
@@ -46,12 +47,13 @@ Each with what to note: whether it worked, what was heard, and the log lines.
 
 | # | Call | Expected |
 |---|---|---|
-| 1 | From a FRITZ!Fon at home: dial `**62x` | Taken at once; in the log `call taken (PCMA)` or `(PCMU)`; a short tone |
-| 2 | After the tone, a question ("Wie spät ist es?") | The answer in the call; then the tone again |
+| 1 | From a FRITZ!Fon at home: dial `**62x` | It rings briefly, then "Hallo, was kann ich für dich tun?"; in the log `call taken (PCMA)` or `(PCMU)` |
+| 2 | After the greeting, a question ("Wie spät ist es?") | The answer in the call; then the tone again |
 | 3 | Several questions in a row | One answer each, without hanging up |
 | 4 | Hang up while it speaks | In the log `the caller hung up`; the next call works |
 | 5 | Say nothing after the tone | Assumption: Home Assistant's voice detection gives up, an error is logged, the tone comes again |
-| 6 | From a mobile phone: give the IP phone an incoming number in the box, call it | As 1 to 3; note the sound |
+| 6 | From a mobile phone: give the IP phone an incoming number in the box, add the mobile's number in Configure, call it | As 1 to 3, greeted by the name in the box's phone book; note the sound |
+| 6a | From a number not in Configure, and with the number withheld | Busy; in the log `a call refused` |
 | 7 | In the car, through the hands-free set | As 6 |
 
 ## Where to look

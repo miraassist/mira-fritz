@@ -24,3 +24,47 @@ Feature: Calling Assist (docs/spec/line.md)
     Given a call is taken
     When the box sends BYE
     Then the line answers 200 OK and the conversation ends
+
+  @step2
+  Scenario: LN-05 A phone in the house may always call
+    Given the line is registered and no number is allowed
+    When the box sends an INVITE from **610
+    Then the line answers 200 OK
+
+  @step2
+  Scenario: LN-06 An allowed number may call, in any of its forms
+    Given the line is registered and 0171 1234567 is allowed, written as +49 171 1234567
+    When the box sends an INVITE from 01711234567
+    Then the line answers 200 OK
+
+  @step2
+  Scenario: LN-07 Anyone else hears busy
+    Given the line is registered and 0171 1234567 is allowed
+    When the box sends an INVITE from another number, or from anonymous
+    Then the line answers 486 Busy Here and takes no call
+
+  @step2
+  Scenario: LN-08 The allowed numbers are set in the options
+    Given the IP phone's user and password in the options
+    When the numbers allowed to call are saved in the options, one per line
+    Then the line starts with them
+
+  @step3
+  Scenario: LN-09 It rings until the greeting is ready
+    Given the line is registered
+    When the box sends an INVITE of an allowed caller
+    Then the line answers 180 Ringing
+    And it answers 200 OK only when the greeting is ready
+
+  @step3
+  Scenario: LN-10 The greeting names a caller from outside
+    Given the box names a caller from outside "Stefan" (its phone book's name)
+    When the greeting is made in the pipeline's language
+    Then it is "Hallo Stefan, was kann ich für dich tun?"
+    And a phone in the house or a withheld number is greeted without a name
+
+  @step3
+  Scenario: LN-11 The greeting is spoken first, then the line listens
+    Given a call is taken after its greeting was made with Home Assistant's start of a conversation
+    Then the greeting is played into the call instead of the tone
+    And then the line listens to the caller

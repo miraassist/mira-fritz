@@ -1,11 +1,12 @@
 """An IP phone at the FRITZ!Box (docs/spec/line.md): it registers, takes one
-call at a time and carries its audio. Proof of concept: the green path only;
-the error paths are step 2 of the spec."""
+call at a time from inside the house or from an allowed number, and carries its
+audio. Proof of concept: the green path only; the error paths are step 4 of the
+spec."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 import hashlib
 import logging
@@ -117,6 +118,42 @@ def parse_offer(sdp: str) -> Offer | None:
     return Offer(host, port, codec)
 
 
+def normalize(number: str) -> str:
+    """A number as the box writes a caller's (line.md, Who may call): digits
+    only, the national form for German numbers (+49 and 0049 become 0), 00
+    for other countries' (+ becomes 00)."""
+    plus = number.strip().startswith("+")
+    digits = "".join(c for c in number if c.isdigit())
+    if plus:
+        digits = "00" + digits
+    return "0" + digits[4:] if digits.startswith("0049") else digits
+
+
+def allowed_numbers(text: str) -> frozenset[str]:
+    """The allowed callers of the options: one number per line (commas and
+    semicolons work too), each normalized; lines without a digit are left out."""
+    return frozenset(n for n in (normalize(p) for p in re.split(r"[\n,;]", text)) if n)
+
+
+def caller(msg: Message) -> str:
+    """The user part of the INVITE's From: `**610` inside the house, the
+    number from outside, `anonymous` when it is withheld."""
+    m = re.search(r"<?sips?:([^@>;]*)", msg.get("from"))
+    return m.group(1) if m else ""
+
+
+def caller_name(msg: Message) -> str:
+    """The name the box gives a caller from outside (its phone book's, in the
+    From's display name); empty inside the house, where it names the phone."""
+    m = re.match(r'\s*"([^"]*)"', msg.get("from"))
+    return m.group(1).strip() if m and not caller(msg).startswith("**") else ""
+
+
+def may_call(user: str, allowed: frozenset[str]) -> bool:
+    """Inside the house always; from outside only an allowed number."""
+    return user.startswith("**") or normalize(user) in allowed
+
+
 def answer_sdp(ip: str, port: int, codec: int) -> str:
     name = "PCMA" if codec == g711.PCMA else "PCMU"
     session = random.getrandbits(31)
@@ -175,10 +212,12 @@ class Rtp(asyncio.DatagramProtocol):
 
 @dataclass
 class Call:
-    """A call taken: its audio, and whether it has ended."""
+    """A call: its audio, the caller's name from the box's phone book (empty
+    when it has none, and inside the house), and whether it has ended."""
 
     call_id: str
     rtp: Rtp
+    name: str = ""
     ended: asyncio.Event = field(default_factory=asyncio.Event)
     on_end: list[Callable[[], None]] = field(default_factory=list)
 
@@ -191,15 +230,30 @@ class Call:
             f()
 
 
-class SipLine(asyncio.DatagramProtocol):
-    """Registers at the box as `user` and hands each call taken to
-    `on_call` (after the box's ACK)."""
+async def _ready(_call: Call) -> None:
+    """Nothing to get ready: the call is taken at once."""
 
-    def __init__(self, box: str, user: str, password: str, local_ip: str, box_port: int = SIP_PORT) -> None:
+
+class SipLine(asyncio.DatagramProtocol):
+    """Registers at the box as `user`. A call rings while `on_ring` gets
+    ready for it (the greeting), is taken when it is, and goes to `on_call`
+    after the box's ACK."""
+
+    def __init__(
+        self,
+        box: str,
+        user: str,
+        password: str,
+        local_ip: str,
+        allowed: frozenset[str] = frozenset(),
+        box_port: int = SIP_PORT,
+    ) -> None:
         self.box, self.user, self.password = box, user, password
+        self.allowed = allowed
         self.local_ip = local_ip
         self.box_addr = (box, box_port)
         self.on_call: Callable[[Call], None] = lambda _call: None
+        self.on_ring: Callable[[Call], Awaitable[None]] = _ready
         self.registered = asyncio.Event()
         self.port = 0
         self.transport: asyncio.DatagramTransport | None = None
@@ -287,9 +341,18 @@ class SipLine(asyncio.DatagramProtocol):
 
     def _invite(self, msg: Message, addr) -> None:
         call_id = msg.get("call-id")
+        # Who calls, as the box names it: the ground for allowing callers (line.md).
+        _LOGGER.debug(
+            "INVITE identity: %s",
+            {n: v for n, v in msg.headers if n in ("from", "p-asserted-identity", "remote-party-id", "privacy")},
+        )
         if call_id in self._pending or (self._call and self._call.call_id == call_id):
             return  # a retransmission or a re-INVITE: the green path keeps the call as it is
         if self._call:
+            self._reply(msg, addr, "486 Busy Here")
+            return
+        if not may_call(caller(msg), self.allowed):
+            _LOGGER.info("a call refused: the caller is not allowed")
             self._reply(msg, addr, "486 Busy Here")
             return
         offer = parse_offer(msg.body)
@@ -305,8 +368,11 @@ class SipLine(asyncio.DatagramProtocol):
             lambda: Rtp(offer.codec, (offer.host, offer.port)), local_addr=(self.local_ip, 0)
         )
         port = rtp.transport.get_extra_info("sockname")[1]
-        call = Call(msg.get("call-id"), rtp)
+        call = Call(msg.get("call-id"), rtp, caller_name(msg))
         self._pending[call.call_id] = call
+        # It rings until the greeting is ready (line.md, Ringing and greeting): that is the signal to take it.
+        self._reply(msg, addr, "180 Ringing")
+        await self.on_ring(call)
         self._reply(msg, addr, "200 OK", answer_sdp(self.local_ip, port, offer.codec))
 
     def _ack(self, msg: Message, addr) -> None:

@@ -1,6 +1,7 @@
-"""The phone line as an Assist satellite (docs/spec/line.md): each call taken
-runs the satellite's pipeline on the caller's voice and speaks the answer
-into the call, turn after turn, until the caller hangs up."""
+"""The phone line as an Assist satellite (docs/spec/line.md): each call rings
+while its greeting is made, is greeted, then runs the satellite's pipeline on
+the caller's voice and speaks the answer into the call, turn after turn, until
+the caller hangs up."""
 
 from __future__ import annotations
 
@@ -14,13 +15,15 @@ import sys
 import wave
 
 from homeassistant.components import tts
-from homeassistant.components.assist_pipeline import PipelineEvent, PipelineEventType
+from homeassistant.components.assist_pipeline import PipelineEvent, PipelineEventType, async_get_pipeline
 from homeassistant.components.assist_satellite import (
+    AssistSatelliteAnnouncement,
     AssistSatelliteConfiguration,
     AssistSatelliteEntity,
     AssistSatelliteEntityDescription,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -50,6 +53,20 @@ def _tone() -> bytes:
 
 
 TONE = _tone()
+
+# What the line says when it takes a call, in the pipeline's language
+# (line.md, Ringing and greeting); {name} with a space before it, or nothing.
+GREETINGS = {
+    "de": "Hallo{name}, was kann ich für dich tun?",
+    "en": "Hello{name}, what can I do for you?",
+}
+
+
+def greeting(language: str, name: str) -> str:
+    """The greeting in the language (German or English, by its first two
+    letters; English for any other), with the caller's name when there is one."""
+    text = GREETINGS.get(language[:2].lower(), GREETINGS["en"])
+    return text.format(name=f" {name}" if name else "")
 
 
 async def async_setup_entry(
@@ -82,6 +99,7 @@ class LineSatellite(AssistSatelliteEntity):
         self._task: asyncio.Task | None = None
         self._turn_done = asyncio.Event()
         self._speaking = False
+        self._greeting: bytes | None = None
 
     @property
     def pipeline_entity_id(self) -> str | None:
@@ -90,9 +108,11 @@ class LineSatellite(AssistSatelliteEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self._entry.runtime_data.line.on_call = self._call_taken
+        self._entry.runtime_data.line.on_ring = self._ringing
 
     async def async_will_remove_from_hass(self) -> None:
         self._entry.runtime_data.line.on_call = lambda _call: None
+        self._entry.runtime_data.line.on_ring = _no_greeting
         await super().async_will_remove_from_hass()
 
     @callback
@@ -101,6 +121,24 @@ class LineSatellite(AssistSatelliteEntity):
 
     async def async_set_configuration(self, config: AssistSatelliteConfiguration) -> None:
         raise NotImplementedError
+
+    async def _ringing(self, call: Call) -> None:
+        """While it rings: the greeting, made by Home Assistant's own start of a
+        conversation, so the conversation agent knows it has greeted."""
+        self._greeting = None
+        language = async_get_pipeline(self.hass, self._resolve_pipeline()).language
+        try:
+            await self.async_internal_start_conversation(start_message=greeting(language, call.name), preannounce=False)
+        except HomeAssistantError as err:
+            # The built-in agent cannot start a conversation: then the tone, as before.
+            _LOGGER.info("no greeting: %s", err)
+
+    async def async_start_conversation(self, start_announcement: AssistSatelliteAnnouncement) -> None:
+        """Keeps the greeting's audio for the call about to be taken."""
+        token = start_announcement.tts_token
+        stream = tts.async_get_stream(self.hass, token) if token else None
+        if stream is not None:
+            self._greeting = await _pcm(stream)
 
     @callback
     def _call_taken(self, call: Call) -> None:
@@ -116,10 +154,12 @@ class LineSatellite(AssistSatelliteEntity):
         self._call = None
 
     async def _converse(self, call: Call) -> None:
+        first, self._greeting = self._greeting, None
         while not call.ended.is_set():
             heard: asyncio.Queue[bytes] = asyncio.Queue()
-            call.rtp.heard = lambda pcm: None  # nothing while the tone plays
-            await call.rtp.play(TONE)
+            call.rtp.heard = lambda pcm: None  # nothing while the greeting or the tone plays
+            await call.rtp.play(first or TONE)
+            first = None
             call.rtp.heard = heard.put_nowait
             self._turn_done.clear()
             self._speaking = False
@@ -141,14 +181,22 @@ class LineSatellite(AssistSatelliteEntity):
 
     async def _speak(self, call: Call, stream: tts.ResultStream) -> None:
         try:
-            data = b"".join([chunk async for chunk in stream.async_stream_result()])
-            with wave.open(io.BytesIO(data), "rb") as wav:
-                pcm = wav.readframes(wav.getnframes())
-            await call.rtp.play(pcm)
+            await call.rtp.play(await _pcm(stream))
         finally:
             self._speaking = False
             self.tts_response_finished()
             self._turn_done.set()
+
+
+async def _no_greeting(_call: Call) -> None:
+    """Without the satellite a call is taken at once."""
+
+
+async def _pcm(stream: tts.ResultStream) -> bytes:
+    """The audio of a TTS result (WAV, 16 kHz, as tts_options ask for)."""
+    data = b"".join([chunk async for chunk in stream.async_stream_result()])
+    with wave.open(io.BytesIO(data), "rb") as wav:
+        return wav.readframes(wav.getnframes())
 
 
 async def _stream(heard: asyncio.Queue[bytes]) -> AsyncIterator[bytes]:
