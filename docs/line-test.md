@@ -1,6 +1,6 @@
 # Trying the phone line on a real FRITZ!Box
 
-How to try the proof of concept of [Calling Assist](spec/line.md) (branch `poc/assist-line`) against a real
+How to try the proof of concept of [Calling Assist](spec/line.md) (from 0.3.0) against a real
 FRITZ!Box. It covers only the green path; what to watch for is listed at the end.
 
 ## What you need
@@ -18,10 +18,10 @@ FRITZ!Box. It covers only the green path; what to watch for is listed at the end
    internal number, `**62x`.
 4. For a first try, no incoming number is needed: the phone is called by its internal number.
 
-## 2. The branch in Home Assistant
+## 2. The integration in Home Assistant
 
-1. Copy `custom_components/mira_fritz` of the branch into Home Assistant's `config/custom_components/`, replacing
-   the installed one (Samba share, the SSH app, or `git clone -b poc/assist-line` and copy).
+1. Mira FRITZ!Box 0.3.0 or later, through HACS or by copying `custom_components/mira_fritz` into Home Assistant's
+   `config/custom_components/`.
 2. Turn on the debug log, in `configuration.yaml`:
 
    ```yaml

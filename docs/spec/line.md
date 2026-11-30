@@ -1,6 +1,6 @@
 # Calling Assist – Spec
 
-Status 2026-11-30: proof of concept on the branch `poc/assist-line`, the green path only (step 1), who may call
+Status 2026-11-30: released in 0.3.0 as a proof of concept: the green path only (step 1), who may call
 (step 2) and ringing with a greeting (step 3), tested against a FRITZ!Box played over UDP on localhost
 (`tests/ha/test_line.py`). Tried against a real FRITZ!Box on 2026-11-30 ([how to try it](../line-test.md)): registered
 and renewed, a call from inside the house taken with PCMA, three turns with the conversation agent, ended by the
@@ -74,11 +74,11 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 ## Steps
 
 1. **Proof of concept** (green path): registering, one call at a time, the conversation loop, hanging up; PCMA and
-   PCMU; options for the IP phone's user and password (built on the branch, tests for codec and SIP).
+   PCMU; options for the IP phone's user and password (built, tests for codec and SIP).
 2. **Who may call**: inside the house always, from outside only a number of the options' list; everyone else hears
-   busy (built on the branch, tests for the comparison and the refusal).
+   busy (built, tests for the comparison and the refusal).
 3. **Ringing and greeting**: it rings until the greeting is ready, then the line greets, with the caller's name from
-   outside (built on the branch, tests for the order of the answers, the text and the audio).
+   outside (built, tests for the order of the answers, the text and the audio).
 4. **Error paths**: every row above when it fails (refused login, box restarts, no common codec, `CANCEL` while
    ringing, `BYE` while speaking, lost `ACK`, a second call), each with its trace.
 5. **Who calls**: the caller's number to a person (the phone book), for the conversation agent.
@@ -94,6 +94,9 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 - Whether the box's `INVITE` reaches the integration in a Docker bridge network (it does on Home Assistant OS).
 - Sound quality through a mobile network (8 kHz); G.722 for calls from FRITZ!Fons.
 - Barge-in: the caller's audio while Mira speaks is dropped.
+- More than one line (2026-11-30: kept at one for now): a second IP phone on another pipeline would need its own user,
+  password and allowed numbers. Home Assistant's way are config subentries, one per line with its own device; a text
+  entity at the device is ruled out, as it would put the numbers in a state.
 - A caller who hangs up while it rings (`CANCEL`): the line still takes the call when the greeting is ready, and the
   box ends it at once. Step 4 answers the `CANCEL` as the protocol wants (`487`).
 - A pipeline that fails at once (no pipeline chosen, a refused one: `validation-error`, seen in a test 2026-11-30)

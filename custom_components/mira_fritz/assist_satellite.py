@@ -158,8 +158,12 @@ class LineSatellite(AssistSatelliteEntity):
         while not call.ended.is_set():
             heard: asyncio.Queue[bytes] = asyncio.Queue()
             call.rtp.heard = lambda pcm: None  # nothing while the greeting or the tone plays
-            await call.rtp.play(first or TONE)
+            audio = first or TONE
+            # When each sound starts and ends, to see in the log what the caller hears when (line.md, Real time).
+            _LOGGER.debug("%s: %.1f s, sending", "greeting" if first else "tone", _seconds(audio))
+            await call.rtp.play(audio)
             first = None
+            _LOGGER.debug("listening")
             call.rtp.heard = heard.put_nowait
             self._turn_done.clear()
             self._speaking = False
@@ -168,6 +172,8 @@ class LineSatellite(AssistSatelliteEntity):
             call.rtp.heard = lambda pcm: None
 
     def on_pipeline_event(self, event: PipelineEvent) -> None:
+        if event.type in (PipelineEventType.TTS_END, PipelineEventType.RUN_END):
+            _LOGGER.debug("pipeline %s (speaking: %s)", event.type, self._speaking)
         if event.type is PipelineEventType.TTS_END:
             output = (event.data or {}).get("tts_output") or {}
             stream = tts.async_get_stream(self.hass, output["token"]) if output.get("token") else None
@@ -181,7 +187,10 @@ class LineSatellite(AssistSatelliteEntity):
 
     async def _speak(self, call: Call, stream: tts.ResultStream) -> None:
         try:
-            await call.rtp.play(await _pcm(stream))
+            pcm = await _pcm(stream)
+            _LOGGER.debug("answer: %.1f s, sending", _seconds(pcm))
+            await call.rtp.play(pcm)
+            _LOGGER.debug("answer sent")
         finally:
             self._speaking = False
             self.tts_response_finished()
@@ -190,6 +199,10 @@ class LineSatellite(AssistSatelliteEntity):
 
 async def _no_greeting(_call: Call) -> None:
     """Without the satellite a call is taken at once."""
+
+
+def _seconds(pcm16k: bytes) -> float:
+    return len(pcm16k) / 32000
 
 
 async def _pcm(stream: tts.ResultStream) -> bytes:

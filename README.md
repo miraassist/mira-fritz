@@ -6,11 +6,14 @@ who called.
 - New messages and missed calls as sensors and events, for a dashboard, an automation or a voice satellite.
 - Every message playable on any media player, a voice satellite too.
 - Actions to list messages and calls, mark them as heard or seen, delete messages and read the phone book.
+- Call Assist from a phone (proof of concept): the integration registers at the box as an IP phone and answers calls
+  from the house and from allowed numbers with an Assist pipeline ([docs/spec/line.md](docs/spec/line.md)).
 
 It is made for [Mira](https://github.com/miraassist/mira), a voice assistant on Home Assistant, and works without
 her.
 
-**Status:** built, not released yet ([docs/spec/fritz.md](docs/spec/fritz.md)).
+**Status:** released ([docs/spec/fritz.md](docs/spec/fritz.md)); calling Assist is a proof of concept
+([docs/spec/line.md](docs/spec/line.md)).
 
 Not affiliated with AVM. FRITZ!Box is a trademark of AVM GmbH.
 
