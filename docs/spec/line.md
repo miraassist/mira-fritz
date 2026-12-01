@@ -5,7 +5,8 @@ Status 2026-11-30: released in 0.3.0 as a proof of concept: the green path only 
 (`tests/ha/test_line.py`). Tried against a real FRITZ!Box on 2026-11-30 ([how to try it](../line-test.md)): registered
 and renewed, a call from inside the house taken with PCMA, three turns with the conversation agent, ended by the
 caller; then steps 2 and 3: a call from outside with an allowed number greeted by its name, one from inside greeted
-without, a withheld number refused. Scenarios: [line.feature](line.feature).
+without, a withheld number refused. 2026-12-01: calling out (step 6) built on `main`, not released, tested against
+the played box only, not tried on a real one yet. Scenarios: [line.feature](line.feature).
 
 ## Goal
 
@@ -66,7 +67,7 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 - **Real time**: RTP is sent at the pace of its own media clock, 20 ms per packet; that is the protocol, the only
   timing here.
 
-## Calling out (step 6, not built)
+## Calling out (step 6)
 
 - **The action** `mira_fritz.call`, with a response: `number` (required; Mira finds it with `get_phonebook`, as for
   calls from a satellite), `message` (required: the reason for the call, which the conversation agent words itself;
@@ -124,8 +125,8 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 4. **Error paths**: every row above when it fails (refused login, box restarts, no common codec, `CANCEL` while
    ringing, `BYE` while speaking, lost `ACK`, a second call, a call left open with nobody on it), each with its trace.
 5. **Who calls**: the caller's number to a person (the phone book), for the conversation agent.
-6. **Calling out**: the action `mira_fritz.call`, so Mira can call someone of the phone book (Calling out; spec
-   written, not built).
+6. **Calling out**: the action `mira_fritz.call`, so Mira can call someone of the phone book (built, tests for the
+   phone book check, the digest, listening first, hanging up after the answer, CANCEL, busy and a line in use).
 7. **A PIN by touch tones**: a caller not on the list (or withheld) may type a PIN, as for the box's answering
    machine, before the line listens.
 

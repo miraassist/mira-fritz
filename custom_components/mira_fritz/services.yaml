@@ -60,3 +60,22 @@ get_phonebook:
       selector:
         config_entry:
           integration: mira_fritz
+call:
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: mira_fritz
+    number:
+      required: true
+      selector:
+        text:
+    message:
+      required: true
+      selector:
+        text:
+          multiline: true
+    conversation:
+      default: false
+      selector:
+        boolean:

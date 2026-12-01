@@ -69,3 +69,20 @@ Each with what to note: whether it worked, what was heard, and the log lines.
 - Audio while it speaks is dropped (no barge-in).
 - Nobody is told when registering fails, except one warning in the log.
 - Who calls is not passed on.
+
+## Calling out (step 6)
+
+1. In the box, give the IP phone an outgoing number (Telefonie → Telefoniegeräte → the IP phone → "Ausgehende
+   Anrufe").
+2. Developer tools → Actions → `mira_fritz.call`, with a number of a contact in the chosen phone books, a reason
+   ("Das Paket ist da.") and, once with and once without, "Conversation"; "Return response" on.
+
+| # | Call out | Expected |
+|---|---|---|
+| 1 | Answer, say "Hallo?" | Response `answered`; Mira answers with the reason; without a conversation the line hangs up after it (`the line hung up`) |
+| 2 | Answer, say nothing | After about 15 s `nothing heard after the call out was answered; hanging up` |
+| 3 | Do not answer | After 30 s `not answered within 30 s; cancelled`, response `not_reached` |
+| 4 | Refuse the call | Response `not_reached`, `a call out was not reached: SIP/2.0 486 …` or `603 …` |
+| 5 | Let the mailbox answer | Mira hears the mailbox's greeting in the first turn; note what she does |
+| 6 | A number not in the phone book | An error, nothing dialed |
+

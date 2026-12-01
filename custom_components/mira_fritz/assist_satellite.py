@@ -62,6 +62,19 @@ GREETINGS = {
 }
 
 
+# What the conversation agent is told in the first turn of a call out (line.md, Calling out,
+# decisions 11 and 14): the reason is Mira's own words; the line listens first.
+CALL_OUT = (
+    "You are calling {name} on the phone. The reason for the call: {message}\n"
+    "They have just answered. What you hear first is them, or their mailbox: answer to it, say who you are "
+    "and why you call. If it is a mailbox, leave the message briefly. {end}"
+)
+CALL_OUT_END = {
+    False: "The line hangs up after this answer, so say everything in it.",
+    True: "The call goes on until they hang up.",
+}
+
+
 def greeting(language: str, name: str) -> str:
     """The greeting in the language (German or English, by its first two
     letters; English for any other), with the caller's name when there is one."""
@@ -100,6 +113,7 @@ class LineSatellite(AssistSatelliteEntity):
         self._turn_done = asyncio.Event()
         self._speaking = False
         self._greeting: bytes | None = None
+        self._answered = False
 
     @property
     def pipeline_entity_id(self) -> str | None:
@@ -109,10 +123,12 @@ class LineSatellite(AssistSatelliteEntity):
         await super().async_added_to_hass()
         self._entry.runtime_data.line.on_call = self._call_taken
         self._entry.runtime_data.line.on_ring = self._ringing
+        self._entry.runtime_data.satellite = self
 
     async def async_will_remove_from_hass(self) -> None:
         self._entry.runtime_data.line.on_call = lambda _call: None
         self._entry.runtime_data.line.on_ring = _no_greeting
+        self._entry.runtime_data.satellite = None
         await super().async_will_remove_from_hass()
 
     @callback
@@ -140,6 +156,42 @@ class LineSatellite(AssistSatelliteEntity):
         if stream is not None:
             self._greeting = await _pcm(stream)
 
+    async def async_call_out(self, number: str, name: str, message: str, conversation: bool) -> str:
+        """Calls someone of the phone book (line.md, Calling out): `answered`
+        once they answer, the conversation going on in the background;
+        `not_reached` or `line_busy` else."""
+        line = self._entry.runtime_data.line
+        if line.busy:
+            return "line_busy"
+        call = await line.dial(number, name)
+        if call is None:
+            return "not_reached"
+        self._call = call
+        call.on_end.append(self._hung_up)
+        self._task = self._entry.async_create_background_task(
+            self.hass, self._converse_out(call, message, conversation), "mira_fritz call out"
+        )
+        return "answered"
+
+    async def _converse_out(self, call: Call, message: str, conversation: bool) -> None:
+        """Listens first, with the reason as the first turn's extra system
+        prompt; hangs up when nothing was heard (decision 13) and, without a
+        conversation, after the first answer; else turns until they hang up."""
+        line = self._entry.runtime_data.line
+        # A conversation of its own, as Home Assistant's start of a conversation makes one.
+        self._conversation_id = None
+        self._extra_system_prompt = CALL_OUT.format(
+            name=call.name, message=message, end=CALL_OUT_END[conversation]
+        )
+        answered = await self._turn(call, None)
+        if not answered:
+            _LOGGER.info("nothing heard after the call out was answered; hanging up")
+        if not answered or not conversation:
+            line.hang_up(call)
+            return
+        while not call.ended.is_set():
+            await self._turn(call, TONE)
+
     @callback
     def _call_taken(self, call: Call) -> None:
         self._call = call
@@ -156,20 +208,28 @@ class LineSatellite(AssistSatelliteEntity):
     async def _converse(self, call: Call) -> None:
         first, self._greeting = self._greeting, None
         while not call.ended.is_set():
-            heard: asyncio.Queue[bytes] = asyncio.Queue()
-            call.rtp.heard = lambda pcm: None  # nothing while the greeting or the tone plays
-            audio = first or TONE
-            # When each sound starts and ends, to see in the log what the caller hears when (line.md, Real time).
-            _LOGGER.debug("%s: %.1f s, sending", "greeting" if first else "tone", _seconds(audio))
-            await call.rtp.play(audio)
+            await self._turn(call, first or TONE, "greeting" if first else "tone")
             first = None
-            _LOGGER.debug("listening")
-            call.rtp.heard = heard.put_nowait
-            self._turn_done.clear()
-            self._speaking = False
-            await self.async_accept_pipeline_from_satellite(audio_stream=_stream(heard))
-            await self._turn_done.wait()
-            call.rtp.heard = lambda pcm: None
+
+    async def _turn(self, call: Call, sound: bytes | None, what: str = "tone") -> bool:
+        """One turn: the sound (greeting or tone; none to listen at once),
+        the caller's voice into the pipeline, the answer into the call.
+        Whether an answer was spoken."""
+        heard: asyncio.Queue[bytes] = asyncio.Queue()
+        call.rtp.heard = lambda pcm: None  # nothing while the greeting or the tone plays
+        if sound:
+            # When each sound starts and ends, to see in the log what the caller hears when (line.md, Real time).
+            _LOGGER.debug("%s: %.1f s, sending", what, _seconds(sound))
+            await call.rtp.play(sound)
+        _LOGGER.debug("listening")
+        call.rtp.heard = heard.put_nowait
+        self._turn_done.clear()
+        self._speaking = False
+        self._answered = False
+        await self.async_accept_pipeline_from_satellite(audio_stream=_stream(heard))
+        await self._turn_done.wait()
+        call.rtp.heard = lambda pcm: None
+        return self._answered
 
     def on_pipeline_event(self, event: PipelineEvent) -> None:
         if event.type in (PipelineEventType.TTS_END, PipelineEventType.RUN_END):
@@ -179,6 +239,7 @@ class LineSatellite(AssistSatelliteEntity):
             stream = tts.async_get_stream(self.hass, output["token"]) if output.get("token") else None
             if stream is not None and self._call is not None:
                 self._speaking = True
+                self._answered = True
                 self._entry.async_create_background_task(self.hass, self._speak(self._call, stream), "mira_fritz tts")
         elif event.type is PipelineEventType.ERROR:
             _LOGGER.info("the line's pipeline ended with %s", (event.data or {}).get("code"))

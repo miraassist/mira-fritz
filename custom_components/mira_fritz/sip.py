@@ -23,6 +23,9 @@ USER_AGENT = "Mira FRITZ!Box"
 _COMPACT = {"v": "via", "f": "from", "t": "to", "i": "call-id", "m": "contact", "l": "content-length", "c": "content-type"}
 # 20 ms of 8 kHz audio: one RTP packet.
 FRAME = 160
+# A call out that nobody answers is given up after this (line.md, decision 9): while it rings
+# the box sends nothing more that would end it, so a time is the only end; the safety net.
+RING_TIMEOUT = 30
 
 
 def _token() -> str:
@@ -154,6 +157,29 @@ def may_call(user: str, allowed: frozenset[str]) -> bool:
     return user.startswith("**") or normalize(user) in allowed
 
 
+def dial_string(number: str) -> str:
+    """What the line dials for a number: an internal one (`**610`) as it
+    is, any other in the box's form (normalize)."""
+    number = number.strip()
+    return "".join(c for c in number if c.isdigit() or c in "*#") if number.startswith("**") else normalize(number)
+
+
+def offer_sdp(ip: str, port: int) -> str:
+    """The line's SDP offer for a call out: PCMA, then PCMU."""
+    session = random.getrandbits(31)
+    return (
+        f"v=0\r\no=mira {session} {session} IN IP4 {ip}\r\ns=Mira\r\nc=IN IP4 {ip}\r\nt=0 0\r\n"
+        f"m=audio {port} RTP/AVP {g711.PCMA} {g711.PCMU}\r\na=rtpmap:{g711.PCMA} PCMA/8000\r\n"
+        f"a=rtpmap:{g711.PCMU} PCMU/8000\r\na=ptime:20\r\na=sendrecv\r\n"
+    )
+
+
+def _uri(header: str) -> str:
+    """The URI of a From, To or Contact header."""
+    m = re.search(r"<([^>]*)>", header)
+    return m.group(1) if m else header.split(";", 1)[0].strip()
+
+
 def answer_sdp(ip: str, port: int, codec: int) -> str:
     name = "PCMA" if codec == g711.PCMA else "PCMU"
     session = random.getrandbits(31)
@@ -167,7 +193,7 @@ class Rtp(asyncio.DatagramProtocol):
     """One call's audio: G.711 in, 16 kHz PCM to `heard`; 16 kHz PCM out as
     G.711 packets at the media clock's pace."""
 
-    def __init__(self, codec: int, remote: tuple[str, int]) -> None:
+    def __init__(self, codec: int, remote: tuple[str, int] | None) -> None:
         self.codec = codec
         self.remote = remote
         self.heard: Callable[[bytes], None] = lambda _pcm: None
@@ -211,13 +237,25 @@ class Rtp(asyncio.DatagramProtocol):
 
 
 @dataclass
+class Dialog:
+    """What the line needs to send requests in a call it made (ACK, BYE)."""
+
+    local: str  # our From, with its tag
+    remote: str  # their To, with its tag once answered
+    target: str  # where requests in the call go: the Contact of the answer
+    cseq: int
+
+
+@dataclass
 class Call:
-    """A call: its audio, the caller's name from the box's phone book (empty
-    when it has none, and inside the house), and whether it has ended."""
+    """A call: its audio, the other side's name from the box's phone book
+    (empty when it has none, and inside the house), and whether it has ended.
+    A call the line made has its dialog."""
 
     call_id: str
     rtp: Rtp
     name: str = ""
+    dialog: Dialog | None = None
     ended: asyncio.Event = field(default_factory=asyncio.Event)
     on_end: list[Callable[[], None]] = field(default_factory=list)
 
@@ -237,7 +275,8 @@ async def _ready(_call: Call) -> None:
 class SipLine(asyncio.DatagramProtocol):
     """Registers at the box as `user`. A call rings while `on_ring` gets
     ready for it (the greeting), is taken when it is, and goes to `on_call`
-    after the box's ACK."""
+    after the box's ACK. `dial` calls out (line.md, Calling out), `hang_up`
+    ends a call the line made."""
 
     def __init__(
         self,
@@ -265,6 +304,14 @@ class SipLine(asyncio.DatagramProtocol):
         self._call: Call | None = None
         self._pending: dict[str, Call] = {}  # answered, waiting for the ACK
         self._tags: dict[str, str] = {}
+        self._dialing = False
+        # Responses to the line's own requests in a call, by call id.
+        self._responses: dict[str, Callable[[Message], None]] = {}
+
+    @property
+    def busy(self) -> bool:
+        """A call on the line, one being taken, or one being dialed."""
+        return self._call is not None or bool(self._pending) or self._dialing
 
     async def start(self) -> None:
         loop = asyncio.get_running_loop()
@@ -332,6 +379,8 @@ class SipLine(asyncio.DatagramProtocol):
         if msg.status:
             if msg.get("cseq").endswith("REGISTER"):
                 self._registered(msg)
+            elif handler := self._responses.get(msg.get("call-id")):
+                handler(msg)
             return
         handler = {"INVITE": self._invite, "ACK": self._ack, "BYE": self._bye}.get(msg.method)
         if handler:
@@ -348,7 +397,7 @@ class SipLine(asyncio.DatagramProtocol):
         )
         if call_id in self._pending or (self._call and self._call.call_id == call_id):
             return  # a retransmission or a re-INVITE: the green path keeps the call as it is
-        if self._call:
+        if self._call or self._dialing:
             self._reply(msg, addr, "486 Busy Here")
             return
         if not may_call(caller(msg), self.allowed):
@@ -387,11 +436,140 @@ class SipLine(asyncio.DatagramProtocol):
     def _bye(self, msg: Message, addr) -> None:
         self._reply(msg, addr, "200 OK")
         if self._call and self._call.call_id == msg.get("call-id"):
-            _LOGGER.info("the caller hung up")
+            _LOGGER.info("the other side hung up")
+            self._responses.pop(self._call.call_id, None)
             self._call.end()
 
     def _ended(self) -> None:
         self._call = None
+
+    # Calling out (line.md, Calling out)
+
+    async def dial(self, number: str, name: str = "") -> Call | None:
+        """Calls a number through the box: the call once answered (200 OK,
+        then ACK), None when it was not reached (refused, busy, or not answered
+        within RING_TIMEOUT, then CANCEL)."""
+        loop = asyncio.get_running_loop()
+        self._dialing = True
+        _, rtp = await loop.create_datagram_endpoint(lambda: Rtp(g711.PCMA, None), local_addr=(self.local_ip, 0))
+        port = rtp.transport.get_extra_info("sockname")[1]
+        call_id = f"{_token()}@{self.local_ip}"
+        uri = f"sip:{dial_string(number)}@{self.box}"
+        local = f"<sip:{self.user}@{self.box}>;tag={_token()[:10]}"
+        sdp = offer_sdp(self.local_ip, port)
+        responses: asyncio.Queue[Message] = asyncio.Queue()
+        self._responses[call_id] = responses.put_nowait
+        state = {"cseq": 1, "branch": "", "cancelled": False}
+
+        def invite(authorization: tuple[str, str] | None = None) -> None:
+            state["branch"] = f"z9hG4bK{_token()}"
+            extra = [authorization] if authorization else []
+            self._request("INVITE", uri, call_id, local, f"<{uri}>", state["cseq"], state["branch"], extra, sdp)
+
+        def ack_failure(msg: Message) -> None:
+            # A final answer other than 200 is acknowledged in the INVITE's own transaction.
+            self._request("ACK", uri, call_id, local, msg.get("to"), int(msg.get("cseq").split()[0]), state["branch"])
+
+        invite()
+        authorized = False
+        try:
+            async with asyncio.timeout(RING_TIMEOUT):
+                while True:
+                    msg = await responses.get()
+                    if not msg.get("cseq").endswith("INVITE") or int(msg.get("cseq").split()[0]) != state["cseq"]:
+                        continue
+                    if msg.status < 200:
+                        continue  # trying, ringing
+                    if msg.status in (401, 407) and not authorized:
+                        authorized = True
+                        ack_failure(msg)
+                        state["cseq"] += 1
+                        header = "authorization" if msg.status == 401 else "proxy-authorization"
+                        challenge = msg.get("www-authenticate") or msg.get("proxy-authenticate")
+                        invite((header, digest(challenge, "INVITE", uri, self.user, self.password)))
+                        continue
+                    if msg.status != 200:
+                        ack_failure(msg)
+                        _LOGGER.info("a call out was not reached: %s", msg.first)
+                        break
+                    answer = parse_offer(msg.body)
+                    dialog = Dialog(local, msg.get("to"), _uri(msg.get("contact")) or uri, state["cseq"])
+                    self._request("ACK", dialog.target, call_id, local, dialog.remote, dialog.cseq, f"z9hG4bK{_token()}")
+                    if answer is None:
+                        _LOGGER.warning("a call out was answered with neither PCMA nor PCMU; hung up")
+                        call = Call(call_id, rtp, name, dialog)
+                        self.hang_up(call)
+                        break
+                    rtp.codec, rtp.remote = answer.codec, (answer.host, answer.port)
+                    call = Call(call_id, rtp, name, dialog)
+                    self._call = call
+                    call.on_end.append(self._ended)
+                    # Only the box's BYE, and the answers to ours, are this call's from now on.
+                    self._responses[call_id] = lambda _msg: None
+                    _LOGGER.info("call out answered (%s)", "PCMA" if answer.codec == g711.PCMA else "PCMU")
+                    return call
+        except TimeoutError:
+            state["cancelled"] = True
+            _LOGGER.info("a call out was not answered within %d s; cancelled", RING_TIMEOUT)
+            self._request("CANCEL", uri, call_id, local, f"<{uri}>", state["cseq"], state["branch"])
+            self._responses[call_id] = lambda msg: self._after_cancel(msg, uri, call_id, local, state)
+            rtp.close()
+            return None
+        finally:
+            self._dialing = False
+        self._responses.pop(call_id, None)
+        rtp.close()
+        return None
+
+    def _after_cancel(self, msg: Message, uri: str, call_id: str, local: str, state: dict) -> None:
+        """The INVITE's final answer after our CANCEL: 487 is acknowledged; a
+        200 that crossed the CANCEL is acknowledged and hung up at once."""
+        if not msg.get("cseq").endswith("INVITE") or msg.status < 200:
+            return
+        self._responses.pop(call_id, None)
+        if msg.status != 200:
+            self._request("ACK", uri, call_id, local, msg.get("to"), state["cseq"], state["branch"])
+            return
+        target = _uri(msg.get("contact")) or uri
+        self._request("ACK", target, call_id, local, msg.get("to"), state["cseq"], f"z9hG4bK{_token()}")
+        self._request("BYE", target, call_id, local, msg.get("to"), state["cseq"] + 1, f"z9hG4bK{_token()}")
+
+    def hang_up(self, call: Call) -> None:
+        """Ends a call the line made: BYE, and the call is over."""
+        if call.dialog is None or call.ended.is_set():
+            return
+        call.dialog.cseq += 1
+        d = call.dialog
+        self._request("BYE", d.target, call.call_id, d.local, d.remote, d.cseq, f"z9hG4bK{_token()}")
+        _LOGGER.info("the line hung up")
+        call.end()
+
+    def _request(
+        self,
+        method: str,
+        uri: str,
+        call_id: str,
+        local: str,
+        remote: str,
+        cseq: int,
+        branch: str,
+        extra: list[tuple[str, str]] | None = None,
+        sdp: str = "",
+    ) -> None:
+        headers = [
+            ("via", f"SIP/2.0/UDP {self.local_ip}:{self.port};branch={branch};rport"),
+            ("max-forwards", "70"),
+            ("from", local),
+            ("to", remote),
+            ("call-id", call_id),
+            ("cseq", f"{cseq} {method}"),
+            ("contact", f"<sip:{self.user}@{self.local_ip}:{self.port}>"),
+            ("user-agent", USER_AGENT),
+            *(extra or []),
+        ]
+        if sdp:
+            headers.append(("content-type", "application/sdp"))
+        self._send(Message(f"{method} {uri} SIP/2.0", headers, sdp), self.box_addr)
 
     def _reply(self, msg: Message, addr, status: str, sdp: str = "") -> None:
         call_id = msg.get("call-id")

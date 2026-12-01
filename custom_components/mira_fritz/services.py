@@ -1,5 +1,6 @@
 """The actions: messages, calls and the phone book, with a response. For
-every user, as the box's own app shows the call list to everyone at home."""
+every user, as the box's own app shows the call list to everyone at home.
+And calling someone of the phone book through the line (line.md, Calling out)."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from .box import CannotConnect, LoginRefused, MissingRight
 from .const import CONF_PHONEBOOKS, DOMAIN
 from .coordinator import FritzCoordinator
 from .media_source import media_content_id
+from .sip import normalize
 
 KINDS = ["missed", "incoming", "outgoing", "refused"]
 
@@ -128,6 +130,21 @@ def async_register_services(hass: HomeAssistant) -> None:
             "contacts": [{"name": x.name, "numbers": x.numbers} for x in contacts],
         }
 
+    async def call_out(call: ServiceCall) -> ServiceResponse:
+        c = _coordinator(hass, call)
+        if c.line is None or c.satellite is None:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_line")
+        number = call.data["number"]
+        # Only someone of the chosen phone books (line.md, decision 8); the error names no number.
+        books = c.config_entry.options.get(CONF_PHONEBOOKS, [])
+        _, contacts = await _box_call(hass.async_add_executor_job(c.box.phonebook, books))
+        wanted = normalize(number)
+        name = next((x.name for x in contacts for n in x.numbers if wanted and normalize(n["number"]) == wanted), None)
+        if name is None:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="not_in_phonebook")
+        result = await c.satellite.async_call_out(number, name, call.data["message"], call.data["conversation"])
+        return {"result": result}
+
     for name, handler, schema, response in (
         ("get_messages", get_messages, {**_ENTRY, vol.Optional("new_only", default=False): cv.boolean}, SupportsResponse.ONLY),
         ("mark_heard", mark_heard, _IDS, SupportsResponse.NONE),
@@ -140,6 +157,17 @@ def async_register_services(hass: HomeAssistant) -> None:
         ),
         ("mark_calls_seen", mark_calls_seen, _ENTRY, SupportsResponse.NONE),
         ("get_phonebook", get_phonebook, _ENTRY, SupportsResponse.ONLY),
+        (
+            "call",
+            call_out,
+            {
+                **_ENTRY,
+                vol.Required("number"): cv.string,
+                vol.Required("message"): cv.string,
+                vol.Optional("conversation", default=False): cv.boolean,
+            },
+            SupportsResponse.ONLY,
+        ),
     ):
         hass.services.async_register(DOMAIN, name, handler, vol.Schema(schema), supports_response=response)
 

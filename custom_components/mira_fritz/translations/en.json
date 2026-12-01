@@ -167,6 +167,28 @@
           "description": "Only needed when there is more than one FRITZ!Box."
         }
       }
+    },
+    "call": {
+      "name": "Call",
+      "description": "Calls someone of the chosen phone books through the phone for Assist. The answer comes when they pick up or when the call fails.",
+      "fields": {
+        "config_entry_id": {
+          "name": "FRITZ!Box",
+          "description": "Only needed when there is more than one FRITZ!Box."
+        },
+        "number": {
+          "name": "Number",
+          "description": "A number of a contact in the chosen phone books."
+        },
+        "message": {
+          "name": "Reason",
+          "description": "Why the call is made. The assistant says it in its own words."
+        },
+        "conversation": {
+          "name": "Conversation",
+          "description": "Off: the assistant says it and hangs up. On: the call goes on until the other side hangs up."
+        }
+      }
     }
   },
   "exceptions": {
@@ -184,6 +206,12 @@
     },
     "no_ids": {
       "message": "Which messages? Give their ids."
+    },
+    "no_line": {
+      "message": "The phone for Assist is not set up. Enter the IP phone's user name and password under Configure."
+    },
+    "not_in_phonebook": {
+      "message": "This number is not in the chosen phone books. Only contacts from them can be called."
     }
   },
   "device": {

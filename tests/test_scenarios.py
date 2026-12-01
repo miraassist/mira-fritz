@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # The steps of each feature (its scenario prefix) that are built.
 BUILT_STEPS: dict[str, set[int]] = {
     "FZ": {1, 2, 3, 5},  # docs/spec/fritz.md, Steps
-    "LN": {1, 2, 3},  # docs/spec/line.md, Steps (proof of concept, who may call, ringing and greeting)
+    "LN": {1, 2, 3, 6},  # docs/spec/line.md, Steps (proof of concept, who may call, ringing and greeting, calling out)
 }
 
 _TAG = re.compile(r"^\s*@step(\d+)\b")

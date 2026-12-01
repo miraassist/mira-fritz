@@ -167,6 +167,28 @@
           "description": "Nur nötig, wenn es mehrere FRITZ!Boxen gibt."
         }
       }
+    },
+    "call": {
+      "name": "Anrufen",
+      "description": "Ruft jemanden aus den gewählten Telefonbüchern über das Telefon für Assist an. Die Antwort kommt, sobald abgenommen wird oder der Anruf scheitert.",
+      "fields": {
+        "config_entry_id": {
+          "name": "FRITZ!Box",
+          "description": "Nur nötig, wenn es mehr als eine FRITZ!Box gibt."
+        },
+        "number": {
+          "name": "Nummer",
+          "description": "Eine Nummer eines Kontakts aus den gewählten Telefonbüchern."
+        },
+        "message": {
+          "name": "Anlass",
+          "description": "Warum angerufen wird. Der Assistent sagt es mit eigenen Worten."
+        },
+        "conversation": {
+          "name": "Gespräch",
+          "description": "Aus: Der Assistent sagt es und legt auf. An: Das Gespräch geht weiter, bis die andere Seite auflegt."
+        }
+      }
     }
   },
   "exceptions": {
@@ -184,6 +206,12 @@
     },
     "no_ids": {
       "message": "Welche Nachrichten? Gib ihre IDs an."
+    },
+    "no_line": {
+      "message": "Das Telefon für Assist ist nicht eingerichtet. Trag unter „Konfigurieren“ Benutzername und Kennwort des IP-Telefons ein."
+    },
+    "not_in_phonebook": {
+      "message": "Diese Nummer steht nicht in den gewählten Telefonbüchern. Angerufen werden können nur Kontakte daraus."
     }
   },
   "device": {

@@ -7,7 +7,7 @@ import asyncio
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -28,6 +28,9 @@ from .const import (
     UNKNOWN_DEFAULT,
 )
 from .sip import SipLine
+
+if TYPE_CHECKING:
+    from .assist_satellite import LineSatellite
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -51,6 +54,8 @@ class FritzCoordinator(DataUpdateCoordinator[FritzData]):
         self.box = box
         # The IP phone at the box (line.md); None while it is not set up.
         self.line: SipLine | None = None
+        # Its Assist satellite, which calls out (line.md, Calling out); None while it is not there.
+        self.satellite: LineSatellite | None = None
         self._store: Store[dict[str, Any]] = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
         # The newest call id when the missed calls were last seen; None
         # until the first read sets it, so nothing is new at the start.

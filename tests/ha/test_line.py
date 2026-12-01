@@ -1,6 +1,6 @@
-"""The phone line (docs/spec/line.md, steps 1 to 3): a FRITZ!Box played over
-UDP on localhost registers the line, calls it from inside or outside, hears it
-ring and greet, speaks into it and hangs up."""
+"""The phone line (docs/spec/line.md, steps 1 to 3 and 6): a FRITZ!Box played
+over UDP on localhost registers the line, calls it from inside or outside,
+hears it ring and greet, speaks into it and hangs up; and is called by it."""
 
 from __future__ import annotations
 
@@ -12,12 +12,14 @@ from types import SimpleNamespace
 import wave
 
 from homeassistant.components.assist_pipeline import PipelineEvent, PipelineEventType
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 import pytest
 
 from custom_components.mira_fritz import g711
 from custom_components.mira_fritz.assist_satellite import LineSatellite, greeting
-from custom_components.mira_fritz.const import CONF_LINE_ALLOWED, CONF_LINE_PASSWORD, CONF_LINE_USER, CONF_PHONEBOOKS
+from custom_components.mira_fritz.box import Contact
+from custom_components.mira_fritz.const import CONF_LINE_ALLOWED, CONF_LINE_PASSWORD, CONF_LINE_USER, CONF_PHONEBOOKS, DOMAIN
 from custom_components.mira_fritz.sip import Message, SipLine, allowed_numbers, caller_name
 
 from .conftest import setup
@@ -84,6 +86,22 @@ class FakeBox(asyncio.DatagramProtocol):
     async def reply(self) -> Message:
         msg, _ = await asyncio.wait_for(self.inbox.get(), WAIT)
         return msg
+
+    async def request_of(self, method: str) -> tuple[Message, tuple]:
+        """The line's next request of this method, and where it came from."""
+        while True:
+            msg, addr = await asyncio.wait_for(self.inbox.get(), WAIT)
+            if msg.method == method:
+                return msg, addr
+
+    def respond(self, req: Message, addr, status: str, body: str = "", extra=()) -> None:
+        """Answers a request of the line, as the callee's side of the box."""
+        to = req.get("to") if "tag=" in req.get("to") else req.get("to") + ";tag=callee"
+        head = [("via", req.get("via")), ("from", req.get("from")), ("to", to), ("call-id", req.get("call-id"))]
+        head += [("cseq", req.get("cseq")), *extra]
+        if body:
+            head.append(("content-type", "application/sdp"))
+        self.transport.sendto(Message(f"SIP/2.0 {status}", head, body).encode(), addr)
 
     async def final(self) -> Message:
         """The final answer to a request, after any 1xx."""
@@ -349,6 +367,158 @@ async def test_LN04_hanging_up_ends_the_conversation(hass, box, entry, fritz, mo
     assert line._call is None
     await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
+
+
+STEFAN = Contact("Stefan", [{"number": "0171 1234567", "type": "mobile", "main": True}])
+
+
+def _call_out(hass, number="+49 171 1234567", conversation=False):
+    return hass.async_create_task(
+        hass.services.async_call(
+            DOMAIN,
+            "call",
+            {"number": number, "message": "Das Paket ist da.", "conversation": conversation},
+            blocking=True,
+            return_response=True,
+        )
+    )
+
+
+async def _answer(sip_box: FakeBox, media: FakeMedia) -> None:
+    """The box asks for the digest, then the callee's phone rings and is answered."""
+    invite, addr = await sip_box.request_of("INVITE")
+    assert invite.first.startswith("INVITE sip:01711234567@")  # dialed in the box's form
+    challenge = ("proxy-authenticate", 'Digest realm="fritz.box", nonce="n0nce", qop="auth"')
+    sip_box.respond(invite, addr, "407 Proxy Authentication Required", extra=[challenge])
+    await sip_box.request_of("ACK")
+    invite, addr = await sip_box.request_of("INVITE")
+    assert invite.get("proxy-authorization").startswith("Digest ")
+    sip_box.respond(invite, addr, "180 Ringing")
+    contact = ("contact", f"<sip:callee@{LOCAL}:{sip_box.transport.get_extra_info('sockname')[1]}>")
+    sip_box.respond(invite, addr, "200 OK", offer(media.transport.get_extra_info("sockname")[1]), [contact])
+    ack, _ = await sip_box.request_of("ACK")
+    assert ack.first.startswith("ACK sip:callee@")
+
+
+async def _unload(hass, entry) -> None:
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_LN12_only_someone_of_the_phone_book_is_called(hass, box, entry, fritz, monkeypatch):
+    sip_box, _ = fritz
+    box.books[0] = ("Telefonbuch", [STEFAN])
+
+    async def accept(self, audio_stream, **kwargs):
+        pass
+
+    await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    with pytest.raises(ServiceValidationError) as err:
+        await _call_out(hass, number="0172 7654321")
+    assert "7654321" not in str(err.value)
+    assert sip_box.inbox.empty()  # nothing dialed
+    await _unload(hass, entry)
+
+
+async def test_LN13_a_call_out_is_answered_and_the_line_listens_first(hass, box, entry, fritz, monkeypatch):
+    sip_box, media = fritz
+    box.books[0] = ("Telefonbuch", [STEFAN])
+    prompts: list[str] = []
+    listening = asyncio.Event()
+
+    async def accept(self, audio_stream, **kwargs):
+        prompts.append(self._extra_system_prompt)
+        listening.set()
+        await anext(audio_stream)
+
+    line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    task = _call_out(hass, conversation=True)
+    await _answer(sip_box, media)
+    assert await task == {"result": "answered"}
+    await asyncio.wait_for(listening.wait(), WAIT)
+    assert media.packets.empty()  # it listens before it says anything
+    assert "Stefan" in prompts[0] and "Das Paket ist da." in prompts[0]
+    line._call.end()
+    await _unload(hass, entry)
+
+
+async def test_LN14_said_and_hung_up(hass, box, entry, fritz, monkeypatch):
+    sip_box, media = fritz
+    box.books[0] = ("Telefonbuch", [STEFAN])
+
+    async def accept(self, audio_stream, **kwargs):
+        self.on_pipeline_event(PipelineEvent(PipelineEventType.TTS_END, {"tts_output": {"token": "t"}}))
+        self.on_pipeline_event(PipelineEvent(PipelineEventType.RUN_END))
+
+    line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    task = _call_out(hass)
+    await _answer(sip_box, media)
+    assert await task == {"result": "answered"}
+    bye, _ = await sip_box.request_of("BYE")
+    assert bye.first.startswith("BYE sip:callee@")
+    # The answer (0.1 s: 5 packets) went out before the BYE.
+    assert media.packets.qsize() == 5
+    assert line._call is None
+    await _unload(hass, entry)
+
+
+async def test_LN15_not_answered_within_30_s(hass, box, entry, fritz, monkeypatch):
+    sip_box, _ = fritz
+    box.books[0] = ("Telefonbuch", [STEFAN])
+    monkeypatch.setattr("custom_components.mira_fritz.sip.RING_TIMEOUT", 0.2)  # 30 s in the spec
+
+    async def accept(self, audio_stream, **kwargs):
+        pass
+
+    line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    task = _call_out(hass)
+    invite, addr = await sip_box.request_of("INVITE")
+    sip_box.respond(invite, addr, "180 Ringing")
+    cancel, _ = await sip_box.request_of("CANCEL")
+    assert cancel.get("cseq") == invite.get("cseq").replace("INVITE", "CANCEL")
+    assert await task == {"result": "not_reached"}
+    sip_box.respond(invite, addr, "487 Request Terminated")
+    ack, _ = await sip_box.request_of("ACK")  # the INVITE's 487 is acknowledged
+    assert ack.get("call-id") == invite.get("call-id")
+    assert not line.busy
+    await _unload(hass, entry)
+
+
+async def test_LN16_busy_is_as_not_answered(hass, box, entry, fritz, monkeypatch):
+    sip_box, _ = fritz
+    box.books[0] = ("Telefonbuch", [STEFAN])
+
+    async def accept(self, audio_stream, **kwargs):
+        pass
+
+    line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    task = _call_out(hass)
+    invite, addr = await sip_box.request_of("INVITE")
+    sip_box.respond(invite, addr, "486 Busy Here")
+    await sip_box.request_of("ACK")
+    assert await task == {"result": "not_reached"}
+    assert not line.busy
+    await _unload(hass, entry)
+
+
+async def test_LN17_the_line_is_in_use(hass, box, entry, fritz, monkeypatch):
+    sip_box, media = fritz
+    box.books[0] = ("Telefonbuch", [STEFAN])
+    listening = asyncio.Event()
+
+    async def accept(self, audio_stream, **kwargs):
+        listening.set()
+        await anext(audio_stream)
+
+    line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    await take_call(sip_box, media, line)
+    await asyncio.wait_for(listening.wait(), WAIT)
+    while not sip_box.inbox.empty():
+        sip_box.inbox.get_nowait()
+    assert await _call_out(hass) == {"result": "line_busy"}
+    assert sip_box.inbox.empty()  # nothing dialed
+    line._call.end()
+    await _unload(hass, entry)
 
 
 async def _until(condition) -> None:
