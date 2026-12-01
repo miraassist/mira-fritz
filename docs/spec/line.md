@@ -24,9 +24,17 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 | 2 | 2026-11-30 | What the first version covers | The green path only, as a proof of concept: register, take one call, talk, hang up. Every error path below is open |
 | 3 | 2026-11-30 | Codecs | G.711 A-law and µ-law (PCMA, PCMU), which every FRITZ!Box offers. G.722 later, if the sound asks for it |
 | 4 | 2026-11-30 | What the caller is to Home Assistant | An Assist satellite with a device of its own ("Phone line") and the usual pipeline select, so the conversation agent learns the asking device as from any satellite |
-| 5 | 2026-11-30 | When the call ends | Only the caller hangs up. After every answer the line listens again, also when the conversation agent says `continue_conversation: false`: Mira does not hang up because she has nothing more to say. Hanging up by voice is a step of its own (step 7) |
-| 6 | 2026-11-30 | Who may call | By the caller's number: the box names it in the `From` of its `INVITE` (seen on a real box 2026-11-30: `**610` from inside, the number in national form from outside, `anonymous` when withheld; no `P-Asserted-Identity`). Inside the house always; from outside only a number of the options' list, which is empty at first, so the line is reachable only from inside until someone adds a number. Every other call hears busy. The number is as reliable as on any phone, not proof against spoofing; a PIN by touch tones is a step of its own (step 8) |
+| 5 | 2026-11-30 | When the call ends | Only the caller hangs up. After every answer the line listens again, also when the conversation agent says `continue_conversation: false`: Mira does not hang up because she has nothing more to say. There is no hanging up by voice (decision 15) |
+| 6 | 2026-11-30 | Who may call | By the caller's number: the box names it in the `From` of its `INVITE` (seen on a real box 2026-11-30: `**610` from inside, the number in national form from outside, `anonymous` when withheld; no `P-Asserted-Identity`). Inside the house always; from outside only a number of the options' list, which is empty at first, so the line is reachable only from inside until someone adds a number. Every other call hears busy. The number is as reliable as on any phone, not proof against spoofing; a PIN by touch tones is a step of its own (step 7) |
 | 7 | 2026-11-30 | How a call is taken | As a person does: it rings, and who answers speaks first. The line answers the `INVITE` with `180 Ringing` and takes the call (`200 OK`) when the greeting is ready, the signal; no number of rings is counted. The greeting comes from Home Assistant's own start of a conversation (`async_internal_start_conversation`), so it is made with the pipeline's TTS and is in the conversation agent's chat log: "Hallo, was kann ich für dich tun?" in the pipeline's language (German or English), from outside with the name the box's phone book gives the caller ("Hallo Stefan, …"); inside the house without a name, as the box names the phone there. Where Home Assistant cannot start a conversation (its built-in agent), the call is taken without a greeting, with the tone |
+| 8 | 2026-12-01 | Whom the line may call | Only people in the box's phone book: a number of a contact in the phone books chosen in the options. Any other number is refused before anything is dialed. A call costs money and rings real people |
+| 9 | 2026-12-01 | When a call out gives up | After 30 s without being answered. While it rings the box sends nothing more that would end it (the callee's network may ring for minutes), so a time is the only end here: the protocol's own `CANCEL` after 30 s, a safety net, not a coordination |
+| 10 | 2026-12-01 | Busy | As not answered: a refusal by the box or the callee (`486`, `603`, any other final answer that is not `200`) ends the call out the same way as the 30 s, with the same result |
+| 11 | 2026-12-01 | A mailbox answers | Not recognized by the integration: a mailbox takes the call with `200 OK` like a person, and nothing in SIP tells them apart. The line listens first after being answered (see Calling out), so the conversation agent hears in the first turn whether a person or a mailbox speaks, and decides what to say |
+| 12 | 2026-12-01 | When `mira_fritz.call` answers | When the call is answered (`answered`) or has failed (`not_reached`, `line_busy`), not at its end: the conversation then runs on in the background. Mira learns at once whether she got through |
+| 13 | 2026-12-01 | The callee says nothing after answering | The line hangs up: when the first turn ends without speech (the pipeline's voice detection gives up, an error event of the pipeline), it sends `BYE`, and nothing is said |
+| 14 | 2026-12-01 | What `message` is | The reason for the call, for the conversation agent, not a text to read out: it gets it as the extra system prompt of the first turn and words the greeting and the message itself, or what to leave on a mailbox |
+| 15 | 2026-12-01 | Hanging up by voice | None, no tool for it: whoever wants to end a phone call hangs up, nobody asks to be hung up on. The person on the phone hangs up (decision 5); the line hangs up only by fixed rules with a signal: a call out without a conversation when its answer has been sent, and a callee who says nothing after answering (decision 13). A call left open with nobody on it is an error path (step 4) |
 
 ## Setting up (step 1)
 
@@ -58,6 +66,35 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 - **Real time**: RTP is sent at the pace of its own media clock, 20 ms per packet; that is the protocol, the only
   timing here.
 
+## Calling out (step 6, not built)
+
+- **The action** `mira_fritz.call`, with a response: `number` (required; Mira finds it with `get_phonebook`, as for
+  calls from a satellite), `message` (required: the reason for the call, which the conversation agent words itself;
+  decision 14), `conversation` (optional, default false: say it and hang up; true: listen on as on a call taken).
+  Home Assistant's `assist_satellite.announce` and `start_conversation` have no field for whom to call: the line
+  does not offer them (its `supported_features` stay 0), so Mira never sends a satellite's announcement to it.
+- **Before dialing**: the number, normalized as in Who may call, must be one of a contact in the chosen phone books
+  (decision 8); else the action fails with an error that names no number. A call already on the line: the result
+  is `line_busy`, nothing is dialed.
+- **Dialing**: `INVITE` to the box (`sip:<number>@<box>`), with an SDP offer of PCMA and PCMU; the box's digest
+  challenge (`401` or `407`) is answered as for `REGISTER`. `180` or `183`: it rings. `200 OK`: answered; the line
+  sends `ACK` and starts RTP with the codec of the answer. Any other final answer, or 30 s without `200 OK` (then
+  `CANCEL`): `not_reached` (decisions 9 and 10).
+- **Answered**: the line listens first, as a person who answers says "Hallo?" or a mailbox its greeting. That first
+  turn goes into the satellite's pipeline with `message` as the conversation's extra system prompt ("You called
+  <name> to tell them: …"), so the conversation agent answers to what it heard, and can tell a mailbox by its words
+  (decision 11). With `conversation` false the line hangs up (`BYE`) when the answer has been sent; with true it
+  listens on until the other side hangs up (decision 5). A mailbox ends the call itself when its recording time is
+  up. Says the callee nothing in the first turn, the line hangs up without a word (decision 13).
+- **The response**, as soon as the call is answered or has failed (decision 12): `result`: `answered`,
+  `not_reached` or `line_busy`. The conversation runs on in the background. No number in the response, and none in
+  the log above debug level.
+- **In the box**: the IP phone needs an outgoing number (Telefonie → Telefoniegeräte → the IP phone → "Ausgehende
+  Anrufe"); without one the box refuses the `INVITE`, which ends as `not_reached` with a warning in the log naming
+  the box's answer.
+- **Mira's side** (mira-app, checked against her phone spec `docs/spec/phone.md` before building): a tool or a way
+  of delivery "call", for "ruf Stefan an und sag ihm …" and for urgent notifications; it reads the response.
+
 ## State table
 
 | Transition | Trigger | Signal | How the integration learns of it | Checked on a real box |
@@ -67,6 +104,11 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 | Call refused | a caller not allowed | our `486 Busy Here` | the `INVITE`'s `From` | yes, 2026-11-30 |
 | Call ringing | an allowed caller | our `180 Ringing` | the `INVITE`'s `From` | yes, 2026-11-30 |
 | Greeting ready | the satellite's start of a conversation | its TTS audio is there | end of the TTS stream | yes, 2026-11-30 |
+| Calling out (step 6) | `mira_fritz.call` | our `INVITE` | the action | no |
+| Callee's phone rings | the box reaches the callee | `180` or `183` | SIP response | no |
+| Callee answers | someone (or a mailbox) picks up | `200 OK` | SIP response | no |
+| Not reached | busy, refused, or no answer | a final answer not `200`, or 30 s (then `CANCEL`) | SIP response, or the safety net | no |
+| Line hangs up | the answer sent, `conversation` false | our `BYE` | end of sending | no |
 | Call taken | our `200 OK` | `ACK` | SIP request | yes, 2026-11-30 |
 | Turn ends | the pipeline's end | `RUN_END`, and the TTS sent | pipeline event, end of sending | yes, 2026-11-30 |
 | Caller hangs up | red button | `BYE` | SIP request | yes, 2026-11-30 |
@@ -80,13 +122,11 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 3. **Ringing and greeting**: it rings until the greeting is ready, then the line greets, with the caller's name from
    outside (built, tests for the order of the answers, the text and the audio).
 4. **Error paths**: every row above when it fails (refused login, box restarts, no common codec, `CANCEL` while
-   ringing, `BYE` while speaking, lost `ACK`, a second call), each with its trace.
+   ringing, `BYE` while speaking, lost `ACK`, a second call, a call left open with nobody on it), each with its trace.
 5. **Who calls**: the caller's number to a person (the phone book), for the conversation agent.
-6. **Calling out**: `start_conversation` and `announce`, so Mira can call a phone.
-7. **Hanging up by voice**: an action of the line that ends the call (`BYE` from the integration), and a tool in Mira
-   that calls it when the caller asks for it ("leg auf"), for a phone that cannot hang up by itself. Mira's side is
-   checked against her phone spec (mira-app, `docs/spec/phone.md`).
-8. **A PIN by touch tones**: a caller not on the list (or withheld) may type a PIN, as for the box's answering
+6. **Calling out**: the action `mira_fritz.call`, so Mira can call someone of the phone book (Calling out; spec
+   written, not built).
+7. **A PIN by touch tones**: a caller not on the list (or withheld) may type a PIN, as for the box's answering
    machine, before the line listens.
 
 ## Open
@@ -96,8 +136,8 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 - Barge-in: the caller's audio while Mira speaks is dropped.
 - Mira treats the line as one of her satellites (an `assist_satellite` with a device; checked against mira-app
   2026-11-30). What she sends to a satellite later fails at the line, which supports neither `announce` nor
-  `start_conversation`: a reminder set during a call (step 4, as an error with a trace; step 6 when the line can call
-  out), and playing a message from the answering machine during the call, which goes to the satellite's media
+  `start_conversation`: a reminder set during a call (step 4, as an error with a trace; with step 6 Mira can call the
+  person instead, with `mira_fritz.call`, as the line offers no announcement), and playing a message from the answering machine during the call, which goes to the satellite's media
   player, which the line has not (step 4).
 - More than one line (2026-11-30: kept at one for now): a second IP phone on another pipeline would need its own user,
   password and allowed numbers. Home Assistant's way are config subentries, one per line with its own device; a text

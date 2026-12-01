@@ -68,3 +68,41 @@ Feature: Calling Assist (docs/spec/line.md)
     Given a call is taken after its greeting was made with Home Assistant's start of a conversation
     Then the greeting is played into the call instead of the tone
     And then the line listens to the caller
+
+
+  @step6
+  Scenario: LN-12 Only someone of the phone book is called
+    Given the line is registered and the chosen phone books
+    When mira_fritz.call names a number of no contact in them
+    Then the action fails without dialing, and its error names no number
+
+  @step6
+  Scenario: LN-13 A call out is answered and the line listens first
+    Given the line is registered and a number of the phone book
+    When mira_fritz.call is called with a message and the box answers the INVITE with 200 OK
+    Then the line sends ACK and listens to the callee before it speaks
+    And the first turn goes to the pipeline with the message as the extra system prompt
+
+  @step6
+  Scenario: LN-14 Said and hung up
+    Given a call out answered, with conversation false
+    When the answer of the first turn has been sent
+    Then the line sends BYE and the action answers result "answered"
+
+  @step6
+  Scenario: LN-15 Not answered within 30 s
+    Given a call out that rings
+    When no final answer comes within 30 s
+    Then the line sends CANCEL and the action answers result "not_reached"
+
+  @step6
+  Scenario: LN-16 Busy is as not answered
+    Given a call out
+    When the box answers the INVITE with 486 Busy Here
+    Then the action answers result "not_reached"
+
+  @step6
+  Scenario: LN-17 The line is in use
+    Given a call on the line
+    When mira_fritz.call is called
+    Then nothing is dialed and the action answers result "line_busy"
