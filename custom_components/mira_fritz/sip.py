@@ -5,6 +5,7 @@ spec."""
 
 from __future__ import annotations
 
+from array import array
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -12,6 +13,7 @@ import hashlib
 import logging
 import random
 import re
+import sys
 
 from . import g711
 
@@ -211,6 +213,13 @@ def answer_sdp(ip: str, port: int, codec: int) -> str:
     )
 
 
+def _peak(pcm: bytes) -> int:
+    samples = array("h", pcm)
+    if sys.byteorder == "big":
+        samples.byteswap()
+    return max(map(abs, samples), default=0)
+
+
 class Rtp(asyncio.DatagramProtocol):
     """One call's audio: G.711 in, 16 kHz PCM to `heard`; 16 kHz PCM out as
     G.711 packets at the media clock's pace."""
@@ -223,17 +232,28 @@ class Rtp(asyncio.DatagramProtocol):
         self._seq = random.getrandbits(16)
         self._ts = random.getrandbits(32)
         self._ssrc = random.getrandbits(32)
+        self._first: set[str] = set()  # what of the other side's audio has been logged
 
     def connection_made(self, transport) -> None:
         self.transport = transport
 
     def datagram_received(self, data: bytes, addr) -> None:
+        self._log_first("packet", f"payload type {data[1] & 0x7F}" if len(data) > 1 else "")
         if len(data) < 12 or data[1] & 0x7F != self.codec:
             return  # not audio of the call's codec (DTMF, comfort noise)
         start = 12 + 4 * (data[0] & 0x0F)
         if data[0] & 0x10:
             start += 4 + 4 * int.from_bytes(data[start + 2 : start + 4], "big")
-        self.heard(g711.decode_16k(data[start:], self.codec))
+        pcm = g711.decode_16k(data[start:], self.codec)
+        if "sound" not in self._first and (peak := _peak(pcm)) > 1000:
+            self._log_first("sound", f"peak {peak}")
+        self.heard(pcm)
+
+    def _log_first(self, what: str, detail: str) -> None:
+        """When the other side's audio path opens (line.md, Open: the start of a call out's message)."""
+        if what not in self._first:
+            self._first.add(what)
+            _LOGGER.debug("first %s from the other side: %s", what, detail)
 
     async def play(self, pcm16k: bytes) -> None:
         """Sends audio and returns when its last packet is out."""

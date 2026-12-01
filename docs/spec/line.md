@@ -198,6 +198,9 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 
 ## Open
 
+- The start of a call out's message: said at the box's `200 OK`, its first words were lost on a mobile
+  (2026-12-01), as its audio path opens later. The first packet and the first sound from the other side are logged at
+  debug level, to learn whether one of them is the signal to start on.
 - Holding: a FRITZ!Fon holding the call (2026-12-01) sends a re-`INVITE` and plays the box's announcement ("Ihre
   Verbindung wird gehalten") into the call, and the conversation agent answers it, turn after turn. Whether the line
   stops listening while held depends on how the box marks the hold (the debug line of the re-`INVITE`). Holding on a
