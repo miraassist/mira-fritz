@@ -208,4 +208,4 @@ Feature: Calling Assist (docs/spec/line.md)
     Given a call on the line, the line listening
     When the box sends a re-INVITE with a=sendonly
     Then the turn being heard ends without an answer and no new turn starts
-    And when the box sends a re-INVITE with a=sendrecv, the tone comes and the line listens again
+    And when the box sends a re-INVITE with a=sendrecv, the line says "There you are again." and listens again

@@ -869,6 +869,13 @@ async def test_LN37_held_the_line_stops_listening_taken_back_it_listens_again(ha
         finally:
             self._pipeline_task = None
 
+    said: list[str] = []
+
+    async def announcement(self, message, media_id, preannounce_media_id=None):
+        said.append(message)
+        return SimpleNamespace(tts_token="back")
+
+    monkeypatch.setattr(LineSatellite, "_resolve_announcement_media_id", announcement)
     line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
     satellite = entry.runtime_data.satellite
     ok = await take_call(sip_box, media, line)
@@ -883,8 +890,9 @@ async def test_LN37_held_the_line_stops_listening_taken_back_it_listens_again(ha
     _reinvite(sip_box, line, ok.get("to"), f"v=0\r\nc=IN IP4 {LOCAL}\r\nm=audio {port} RTP/AVP 8\r\na=sendrecv\r\n")
     assert (await sip_box.final()).status == 200
     await asyncio.wait_for(_until(lambda: len(turns) == 2), WAIT)
-    # The tone (0.12 s: 6 packets) before the new turn.
-    tone = [await asyncio.wait_for(media.packets.get(), WAIT) for _ in range(6)]
-    assert all(len(set(p[12:])) > 1 for p in tone)
+    # The sentence, made while held (0.1 s: 5 packets, the fake TTS's even audio), before the new turn.
+    assert said == ["There you are again."]  # the test's pipeline speaks English
+    back = [await asyncio.wait_for(media.packets.get(), WAIT) for _ in range(5)]
+    assert all(len(set(p[12:])) == 1 for p in back)
     line._call.end()
     await _unload(hass, entry)

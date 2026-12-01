@@ -57,6 +57,7 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 | 29 | 2026-12-01 | The callee says nothing after the message | The line hangs up: when the first turn after the message ends without speech (the pipeline's voice detection gives up), it sends `BYE`; the message was said |
 | 30 | 2026-12-01 | When the message starts | 1.5 s after the box's `200 OK`, a time, as no signal exists: said at once, its first words were lost on a mobile (2026-12-01), and the mobile network's audio comes already while it rings (measured: the first packet 22 s, the first sound 15 s before the `200 OK`), so neither marks the moment the callee can hear. Somewhat more than the 1 s a person takes to say "Hallo?", so nothing is missed |
 | 31 | 2026-12-01 | The call is held | The line stops listening while it is held, and starts a turn when it is taken back. A FRITZ!Fon holding the call (seen 2026-12-01) sends a re-`INVITE` with `a=sendonly` and plays the box's announcement ("Ihre Verbindung wird gehalten") into the call, which the conversation agent answered turn after turn, and the caller's first words after taking it back went into a turn begun on hold; taking it back is a re-`INVITE` with `a=sendrecv`. Held is `sendonly`, `inactive` or the address `0.0.0.0`; then the turn being heard ends without an answer (its pipeline stopped), an answer being spoken is finished, and the next turn, with the tone, starts with the re-`INVITE` that takes it back. Holding on a mobile is the mobile network's and never reaches the line |
+| 32 | 2026-12-01 | What the caller hears when taking a held call back | A sentence, as the greeting: "Da bist du ja wieder." ("There you are again."), in the pipeline's language, then the line listens. Tried with the tone alone (2026-12-01), the caller was unsure whether the line listened at all: a phone has no light to show it. The sentence is made while the call is held, with the pipeline's TTS as Home Assistant makes an announcement's, so it is there at once; it is not in the conversation agent's chat log, as it is no answer. Where it cannot be made (Home Assistant's error), the tone, as for the greeting |
 
 ## Setting up (step 1)
 
@@ -140,7 +141,8 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
   `INVITE`, `200` the `CANCEL`; the box's `ACK` to the `487` needs nothing.
 - **Re-`INVITE`** (decision 23): an `INVITE` with our tag in its `To` in a call on the line; answered at once.
 - **Held** (decision 31): a re-`INVITE` with `a=sendonly`, `a=inactive` or the address `0.0.0.0` holds the call, any
-  other takes it back; the line stops listening while held, and a new turn starts when it is taken back.
+  other takes it back; the line stops listening while held, and a new turn starts when it is taken back, with
+  "Da bist du ja wieder." (decision 32).
 - **Lost `ACK` of a call out** (decision 24): a `200 OK` to the call out's `INVITE` after it was answered → `ACK` again.
 - **Unloading while dialing** (decision 25): `stop()` sends the `CANCEL` before the line closes; `dial` then answers
   None.

@@ -61,6 +61,12 @@ GREETINGS = {
     "en": "Hello{name}, what can I do for you?",
 }
 
+# What the line says when a held call is taken back (line.md, decision 32).
+BACK = {
+    "de": "Da bist du ja wieder.",
+    "en": "There you are again.",
+}
+
 
 # What the conversation agent is told of a call out (line.md, Calling out, decisions 27 and 28):
 # the line has said the message as soon as the call was answered; a mailbox played its greeting over it.
@@ -77,6 +83,11 @@ CALL_OUT_END = {
     False: "The line hangs up after your answer, so say everything in it.",
     True: "The call goes on until they hang up.",
 }
+
+
+def back(language: str) -> str:
+    """What is said when a held call is taken back, in the language as the greeting."""
+    return BACK.get(language[:2].lower(), BACK["en"])
 
 
 def greeting(language: str, name: str) -> str:
@@ -119,6 +130,7 @@ class LineSatellite(AssistSatelliteEntity):
         self._greeting: bytes | None = None
         self._answered = False
         self._listening = False
+        self._back: asyncio.Task[bytes | None] | None = None
 
     @property
     def pipeline_entity_id(self) -> str | None:
@@ -227,6 +239,20 @@ class LineSatellite(AssistSatelliteEntity):
                 self._entry.async_create_background_task(
                     self.hass, self._cancel_running_pipeline(), "mira_fritz hold"
                 )
+            # What is said when it is taken back, made while it is held (decision 32).
+            self._back = self._entry.async_create_background_task(self.hass, self._make_back(), "mira_fritz back")
+
+    async def _make_back(self) -> bytes | None:
+        """The audio of the sentence for taking back, with the pipeline's TTS
+        as Home Assistant makes an announcement's; None where it cannot."""
+        language = async_get_pipeline(self.hass, self._resolve_pipeline()).language
+        try:
+            announcement = await self._resolve_announcement_media_id(back(language), None)
+        except HomeAssistantError as err:
+            _LOGGER.info("no sentence for taking back: %s", err)
+            return None
+        stream = tts.async_get_stream(self.hass, announcement.tts_token) if announcement.tts_token else None
+        return await _pcm(stream) if stream is not None else None
 
     @callback
     def _hung_up(self) -> None:
@@ -254,10 +280,15 @@ class LineSatellite(AssistSatelliteEntity):
         await self._go_on(call)
 
     async def _go_on(self, call: Call) -> None:
-        """Turn after turn until the call ends, none while it is held."""
+        """Turn after turn until the call ends, none while it is held; taken
+        back, the first with the sentence for it (or the tone)."""
         while not call.ended.is_set():
+            if not call.held:
+                await self._turn(call, TONE)
+                continue
             await call.taken.wait()
-            await self._turn(call, TONE)
+            said = await self._back if self._back else None
+            await self._turn(call, said or TONE, "back" if said else "tone")
 
     async def _turn(self, call: Call, sound: bytes | None, what: str = "tone") -> bool:
         """One turn: the sound (greeting or tone; none to listen at once),
