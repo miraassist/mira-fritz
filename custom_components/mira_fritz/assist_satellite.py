@@ -62,15 +62,15 @@ GREETINGS = {
 }
 
 
-# What the conversation agent is told in the first turn of a call out (line.md, Calling out,
-# decisions 11 and 14): the reason is Mira's own words; the line listens first.
+# What the conversation agent is told of a call out (line.md, Calling out, decisions 27 and 28):
+# the line has said the message as soon as the call was answered; a mailbox played its greeting over it.
 CALL_OUT = (
-    "You are calling {name} on the phone. The reason for the call: {message}\n"
-    "They have just answered. What you hear first is them, or their mailbox: answer to it, say who you are "
-    "and why you call. If it is a mailbox, leave the message briefly. {end}"
+    'You called {name} on the phone, and when they answered you said: "{message}"\n'
+    "What you hear next is them, or the end of their mailbox's greeting: answer to it. If it is a mailbox, "
+    "say the message again, briefly. Promise nothing you cannot do yourself, such as calling back. {end}"
 )
 CALL_OUT_END = {
-    False: "The line hangs up after this answer, so say everything in it.",
+    False: "The line hangs up after your answer, so say everything in it.",
     True: "The call goes on until they hang up.",
 }
 
@@ -159,36 +159,42 @@ class LineSatellite(AssistSatelliteEntity):
     async def async_call_out(self, number: str, name: str, message: str, conversation: bool) -> str:
         """Calls someone of the phone book (line.md, Calling out): `answered`
         once they answer, the conversation going on in the background;
-        `not_reached` or `line_busy` else."""
+        `not_reached` or `line_busy` else. The message is made before
+        dialing, by Home Assistant's own start of a conversation (decision 27);
+        its error fails the action."""
         line = self._entry.runtime_data.line
         if line.busy:
             return "line_busy"
+        self._greeting = None
+        await self.async_internal_start_conversation(
+            start_message=message,
+            extra_system_prompt=CALL_OUT.format(name=name, message=message, end=CALL_OUT_END[conversation]),
+            preannounce=False,
+        )
+        said, self._greeting = self._greeting, None
+        if line.busy:
+            return "line_busy"  # a call came in while the message was made
         call = await line.dial(number, name)
         if call is None:
             return "not_reached"
         self._call = call
         call.on_end.append(self._hung_up)
         self._task = self._entry.async_create_background_task(
-            self.hass, self._converse_out(call, message, conversation), "mira_fritz call out"
+            self.hass, self._converse_out(call, said, conversation), "mira_fritz call out"
         )
         return "answered"
 
-    async def _converse_out(self, call: Call, message: str, conversation: bool) -> None:
-        await self._hanging_up_on_error(call, self._talk_out(call, message, conversation))
+    async def _converse_out(self, call: Call, said: bytes | None, conversation: bool) -> None:
+        await self._hanging_up_on_error(call, self._talk_out(call, said, conversation))
 
-    async def _talk_out(self, call: Call, message: str, conversation: bool) -> None:
-        """Listens first, with the reason as the first turn's extra system
-        prompt; hangs up when nothing was heard (decision 13) and, without a
-        conversation, after the first answer; else turns until they hang up."""
+    async def _talk_out(self, call: Call, said: bytes | None, conversation: bool) -> None:
+        """Says the message, then listens; hangs up when nothing was heard
+        (decision 29) and, without a conversation, after the first answer;
+        else turns until they hang up."""
         line = self._entry.runtime_data.line
-        # A conversation of its own, as Home Assistant's start of a conversation makes one.
-        self._conversation_id = None
-        self._extra_system_prompt = CALL_OUT.format(
-            name=call.name, message=message, end=CALL_OUT_END[conversation]
-        )
-        answered = await self._turn(call, None)
+        answered = await self._turn(call, said, "message")
         if not answered:
-            _LOGGER.info("nothing heard after the call out was answered; hanging up")
+            _LOGGER.info("nothing heard after the message; hanging up")
         if not answered or not conversation:
             line.hang_up(call)
             return

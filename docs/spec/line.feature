@@ -77,13 +77,6 @@ Feature: Calling Assist (docs/spec/line.md)
     Then the action fails without dialing, and its error names no number
 
   @step6
-  Scenario: LN-13 A call out is answered and the line listens first
-    Given the line is registered and a number of the phone book
-    When mira_fritz.call is called with a message and the box answers the INVITE with 200 OK
-    Then the line sends ACK and listens to the callee before it speaks
-    And the first turn goes to the pipeline with the message as the extra system prompt
-
-  @step6
   Scenario: LN-14 Said and hung up
     Given a call out answered, with conversation false
     When the answer of the first turn has been sent
@@ -184,3 +177,28 @@ Feature: Calling Assist (docs/spec/line.md)
     When the line is stopped
     Then it sends CANCEL and the call out is not reached
 
+  @step4
+  Scenario: LN-33 The time granted is that of the line's own binding
+    Given the box still holds an older binding of the IP phone at another port
+    When it answers the line's REGISTER with 200 OK listing both, the older one first
+    Then the line takes the time of the binding with its own address and port
+
+  @step6
+  Scenario: LN-34 A call out says its message first, then listens
+    Given the line is registered and a number of the phone book
+    When mira_fritz.call is called with a message
+    Then the message is made by the satellite's start of a conversation before anything is dialed
+    And its extra system prompt names the callee and the message
+    And when the box answers the INVITE with 200 OK, the line sends ACK, says the message and then listens
+
+  @step6
+  Scenario: LN-35 Nothing heard after the message hangs up
+    Given a call out answered, with conversation true
+    When the first turn after the message ends without an answer
+    Then the line sends BYE
+
+  @step6
+  Scenario: LN-36 An assistant that cannot start a conversation calls no one
+    Given the satellite's pipeline uses Home Assistant's built-in agent
+    When mira_fritz.call is called
+    Then the action fails and nothing is dialed

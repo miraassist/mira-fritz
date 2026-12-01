@@ -181,12 +181,12 @@
           "description": "A number of a contact in the chosen phone books."
         },
         "message": {
-          "name": "Reason",
-          "description": "Why the call is made. The assistant says it in its own words."
+          "name": "Message",
+          "description": "What is said as soon as they answer: who calls and why. Then the assistant listens."
         },
         "conversation": {
           "name": "Conversation",
-          "description": "Off: the assistant says it and hangs up. On: the call goes on until the other side hangs up."
+          "description": "Off: after the message and one answer to what is heard, it hangs up. On: the call goes on until the other side hangs up."
         }
       }
     }

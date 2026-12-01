@@ -6,8 +6,12 @@ Status 2026-12-01: released in 0.3.0 as a proof of concept: the green path only 
 and renewed, a call from inside the house taken with PCMA, three turns with the conversation agent, ended by the
 caller; then steps 2 and 3: a call from outside with an allowed number greeted by its name, one from inside greeted
 without, a withheld number refused. 2026-12-01: calling out (step 6) released in 0.4.0, tested against the played
-box only, not tried on a real one yet. The error paths that left the line dead (step 4) and those of the protocol
-(step 8) built on `main`, not released, tested against the played box. Scenarios: [line.feature](line.feature).
+box only. The error paths that left the line dead (step 4) and those of the protocol (step 8) built on `main`, not
+released, tested against the played box. Tried on a real FRITZ!Box on 2026-12-01: a refused registration and its
+repair, a second call while one is on the line (busy), holding and taking back from a FRITZ!Fon (two re-`INVITE`s), a
+call out said and hung up, a call out taken by a mailbox; found there: the time granted read from another binding
+(decision 26), the callee waiting for the caller to speak first (decisions 27 to 29), the box's hold announcement
+answered by the conversation agent (Open). Scenarios: [line.feature](line.feature).
 
 ## Goal
 
@@ -32,10 +36,10 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 | 8 | 2026-12-01 | Whom the line may call | Only people in the box's phone book: a number of a contact in the phone books chosen in the options. Any other number is refused before anything is dialed. A call costs money and rings real people |
 | 9 | 2026-12-01 | When a call out gives up | After 30 s without being answered. While it rings the box sends nothing more that would end it (the callee's network may ring for minutes), so a time is the only end here: the protocol's own `CANCEL` after 30 s, a safety net, not a coordination |
 | 10 | 2026-12-01 | Busy | As not answered: a refusal by the box or the callee (`486`, `603`, any other final answer that is not `200`) ends the call out the same way as the 30 s, with the same result |
-| 11 | 2026-12-01 | A mailbox answers | Not recognized by the integration: a mailbox takes the call with `200 OK` like a person, and nothing in SIP tells them apart. The line listens first after being answered (see Calling out), so the conversation agent hears in the first turn whether a person or a mailbox speaks, and decides what to say |
+| 11 | 2026-12-01 | A mailbox answers | Not recognized by the integration: a mailbox takes the call with `200 OK` like a person, and nothing in SIP tells them apart. The line listens first after being answered (see Calling out), so the conversation agent hears in the first turn whether a person or a mailbox speaks, and decides what to say. **Replaced** by decision 27 (2026-12-01) |
 | 12 | 2026-12-01 | When `mira_fritz.call` answers | When the call is answered (`answered`) or has failed (`not_reached`, `line_busy`), not at its end: the conversation then runs on in the background. Mira learns at once whether she got through |
-| 13 | 2026-12-01 | The callee says nothing after answering | The line hangs up: when the first turn ends without speech (the pipeline's voice detection gives up, an error event of the pipeline), it sends `BYE`, and nothing is said |
-| 14 | 2026-12-01 | What `message` is | The reason for the call, for the conversation agent, not a text to read out: it gets it as the extra system prompt of the first turn and words the greeting and the message itself, or what to leave on a mailbox |
+| 13 | 2026-12-01 | The callee says nothing after answering | The line hangs up: when the first turn ends without speech (the pipeline's voice detection gives up, an error event of the pipeline), it sends `BYE`, and nothing is said. **Replaced** by decision 29 (2026-12-01) |
+| 14 | 2026-12-01 | What `message` is | The reason for the call, for the conversation agent, not a text to read out: it gets it as the extra system prompt of the first turn and words the greeting and the message itself, or what to leave on a mailbox. **Replaced** by decision 28 (2026-12-01) |
 | 15 | 2026-12-01 | Hanging up by voice | None, no tool for it: whoever wants to end a phone call hangs up, nobody asks to be hung up on. The person on the phone hangs up (decision 5); the line hangs up only by fixed rules with a signal: a call out without a conversation when its answer has been sent, and a callee who says nothing after answering (decision 13). A call left open with nobody on it is an error path (step 9) |
 | 16 | 2026-12-01 | Lost packets of the line's own SIP | Sent again as SIP over UDP wants (RFC 3261): a `REGISTER` after T1 = 0.5 s, then twice as long, at most T2 = 4 s apart, until it is answered (Timer E), and a taken call's `200 OK` the same way until the `ACK` comes (Timer G). These are the protocol's timers, as the refresh and the media clock: no coordination of our own |
 | 17 | 2026-12-01 | The box does not answer the registration | After 64·T1 = 32 s without an answer (Timer F) the line counts as not registered, with a warning in the log, and registers again when the box shows it is back: the call monitor connects again, or a read of the box succeeds. No asking of its own |
@@ -47,6 +51,10 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 | 23 | 2026-12-01 | A re-`INVITE` in a call (the box changes where the audio goes or its codec, as when holding) | `200 OK` with the line's SDP; an offer with PCMA or PCMU sets the call's address, port and codec (an address `0.0.0.0`, on hold, keeps the old one); an offer with neither: `488`, and the call goes on as it was. Holding itself is not handled further: no audio comes, so nothing is heard |
 | 24 | 2026-12-01 | A call out's `200 OK` comes again (the line's `ACK` was lost) | The `ACK` is sent again, for every `200 OK` of that `INVITE` |
 | 25 | 2026-12-01 | Unloading while dialing | `CANCEL` at once, and the call out ends as `not_reached`; the callee's phone stops ringing |
+| 26 | 2026-12-01 | The time a registration is granted | The box's `200 OK` lists every binding of the IP phone, each in a `Contact` with its `expires` (seen on a real box 2026-12-01: after Home Assistant restarted, the binding of the old process at another port, until it ran out; read as ours, each refresh halved the time down to 0 s and a burst of `REGISTER`s). The line's time is the `expires` of the `Contact` with its own address and port (RFC 3261, 10.2.4); without one the `Expires` header, else the time it asked for |
+| 27 | 2026-12-01 | Who speaks first on a call out | The line, as a caller does: tried on a real box, the callee who answered waited for the caller, and the line, listening first, heard nothing. `message` is said as soon as the call is answered, then the line listens. Its audio is made before dialing by Home Assistant's own start of a conversation, so it is in the conversation agent's chat log, and with it the extra system prompt "You called <name> and said: …". A mailbox plays its greeting over the message: what the line hears then is the greeting's end, and the prompt asks the conversation agent to say the message again, briefly, when it hears a mailbox. An assistant that cannot start a conversation (Home Assistant's built-in agent) fails the action with Home Assistant's error, before anything is dialed; a call that comes in while the message is made is taken, and the call out answers `line_busy` |
+| 28 | 2026-12-01 | What `message` is | The words said when the callee answers, as they are: who calls and why, written by whoever calls the action (Mira, in her own words) |
+| 29 | 2026-12-01 | The callee says nothing after the message | The line hangs up: when the first turn after the message ends without speech (the pipeline's voice detection gives up), it sends `BYE`; the message was said |
 
 ## Setting up (step 1)
 
@@ -61,12 +69,12 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 ## What it does
 
 - **Registering**: `REGISTER` over UDP to the box's port 5060, with digest authentication; again at half the time the
-  box granted (the protocol's own refresh, not a coordination of anything).
+  box granted to the line's own binding (decision 26; the protocol's own refresh, not a coordination of anything).
 - **Who may call** (step 2): the user part of the `INVITE`'s `From`. A number starting with `**` (a phone in the
   house) always may; any other only when it is on the list of the options ("Numbers allowed to call from outside", one
   per line). Both sides are compared in the box's form: digits only, `+49` and `0049` become `0`, another `+` becomes
   `00`. Any other caller, `anonymous` too, gets `486 Busy Here` and the log says only that a call was refused, never
-  the number. The `INVITE`'s identity headers are logged at debug level.
+  the number; a call while the line is busy the same, with "the line is busy". The `INVITE`'s identity headers are logged at debug level.
 - **Ringing and greeting** (step 3): the `INVITE` of an allowed caller is answered with `180 Ringing`; meanwhile
   the satellite starts a conversation with the greeting, and the call is taken when its audio is ready.
 - **A call**: then the line answers `200 OK` with an SDP answer with PCMA or PCMU, whichever the offer names first.
@@ -81,23 +89,24 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 ## Calling out (step 6)
 
 - **The action** `mira_fritz.call`, with a response: `number` (required; Mira finds it with `get_phonebook`, as for
-  calls from a satellite), `message` (required: the reason for the call, which the conversation agent words itself;
-  decision 14), `conversation` (optional, default false: say it and hang up; true: listen on as on a call taken).
+  calls from a satellite), `message` (required: the words said when the callee answers, who calls and why;
+  decision 28), `conversation` (optional, default false: say it and hang up; true: listen on as on a call taken).
   Home Assistant's `assist_satellite.announce` and `start_conversation` have no field for whom to call: the line
   does not offer them (its `supported_features` stay 0), so Mira never sends a satellite's announcement to it.
 - **Before dialing**: the number, normalized as in Who may call, must be one of a contact in the chosen phone books
   (decision 8); else the action fails with an error that names no number. A call already on the line: the result
-  is `line_busy`, nothing is dialed.
+  is `line_busy`, nothing is dialed. Then the message is made: Home Assistant's start of a conversation with
+  `message` as its start message and the prompt of decision 27 as its extra system prompt, without the
+  pre-announcement sound; its error fails the action (decision 27).
 - **Dialing**: `INVITE` to the box (`sip:<number>@<box>`), with an SDP offer of PCMA and PCMU; the box's digest
   challenge (`401` or `407`) is answered as for `REGISTER`. `180` or `183`: it rings. `200 OK`: answered; the line
   sends `ACK` and starts RTP with the codec of the answer. Any other final answer, or 30 s without `200 OK` (then
   `CANCEL`): `not_reached` (decisions 9 and 10).
-- **Answered**: the line listens first, as a person who answers says "Hallo?" or a mailbox its greeting. That first
-  turn goes into the satellite's pipeline with `message` as the conversation's extra system prompt ("You called
-  <name> to tell them: …"), so the conversation agent answers to what it heard, and can tell a mailbox by its words
-  (decision 11). With `conversation` false the line hangs up (`BYE`) when the answer has been sent; with true it
-  listens on until the other side hangs up (decision 5). A mailbox ends the call itself when its recording time is
-  up. Says the callee nothing in the first turn, the line hangs up without a word (decision 13).
+- **Answered**: the line says the message at once, then listens (decision 27). That first turn goes into the
+  satellite's pipeline in the conversation the message started, so the conversation agent answers to what it heard,
+  and says the message again when it hears a mailbox. With `conversation` false the line hangs up (`BYE`) when that
+  answer has been sent; with true it listens on until the other side hangs up (decision 5). A mailbox ends the call
+  itself when its recording time is up. Says the callee nothing after the message, the line hangs up (decision 29).
 - **The response**, as soon as the call is answered or has failed (decision 12): `result`: `answered`,
   `not_reached` or `line_busy`. The conversation runs on in the background. No number in the response, and none in
   the log above debug level.
@@ -127,7 +136,9 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 - **Busy while it rings** (decision 21): the line is busy from the first `INVITE` (ringing, taken, or dialing).
 - **`CANCEL` while it rings** (decision 22): the call being taken is stopped (its greeting with it), `487` answers the
   `INVITE`, `200` the `CANCEL`; the box's `ACK` to the `487` needs nothing.
-- **Re-`INVITE`** (decision 23): an `INVITE` with our tag in its `To` in a call on the line; answered at once.
+- **Re-`INVITE`** (decision 23): an `INVITE` with our tag in its `To` in a call on the line; answered at once. Its
+  direction (`a=sendonly`, `recvonly`, `inactive`, `sendrecv`) and whether its address is `0.0.0.0` are logged at debug
+  level, to learn how the box holds a call (Open).
 - **Lost `ACK` of a call out** (decision 24): a `200 OK` to the call out's `INVITE` after it was answered → `ACK` again.
 - **Unloading while dialing** (decision 25): `stop()` sends the `CANCEL` before the line closes; `dial` then answers
   None.
@@ -141,23 +152,24 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 | Call refused | a caller not allowed | our `486 Busy Here` | the `INVITE`'s `From` | yes, 2026-11-30 |
 | Call ringing | an allowed caller | our `180 Ringing` | the `INVITE`'s `From` | yes, 2026-11-30 |
 | Greeting ready | the satellite's start of a conversation | its TTS audio is there | end of the TTS stream | yes, 2026-11-30 |
-| Calling out (step 6) | `mira_fritz.call` | our `INVITE` | the action | no |
-| Callee's phone rings | the box reaches the callee | `180` or `183` | SIP response | no |
-| Callee answers | someone (or a mailbox) picks up | `200 OK` | SIP response | no |
+| Calling out (step 6) | `mira_fritz.call` | our `INVITE` | the action | yes, 2026-12-01 |
+| Callee's phone rings | the box reaches the callee | `180` or `183` | SIP response | yes, 2026-12-01 |
+| Message ready (step 6) | the satellite's start of a conversation | its TTS audio is there | end of the TTS stream | no |
+| Callee answers | someone (or a mailbox) picks up | `200 OK` | SIP response | yes, 2026-12-01 |
 | Not reached | busy, refused, or no answer | a final answer not `200`, or 30 s (then `CANCEL`) | SIP response, or the safety net | no |
-| Line hangs up | the answer sent, `conversation` false | our `BYE` | end of sending | no |
+| Line hangs up | the answer sent, `conversation` false | our `BYE` | end of sending | yes, 2026-12-01 |
 | Call taken | our `200 OK` | `ACK` | SIP request | yes, 2026-11-30 |
 | Turn ends | the pipeline's end | `RUN_END`, and the TTS sent | pipeline event, end of sending | yes, 2026-11-30 |
 | Caller hangs up | red button | `BYE` | SIP request | yes, 2026-11-30 |
 | Packet lost (step 4) | the network | no answer within T1, 2·T1, … | SIP's Timers E and G | no |
 | Box gone (step 4) | the box restarts or is unreachable | no answer to `REGISTER` within 64·T1 | Timer F | no |
 | Box back (step 4) | the box is reachable again | the call monitor connects, or a read succeeds | the monitor's connection, the coordinator | no |
-| Registration refused (step 4) | wrong user or password | a final answer other than `200` after the digest | SIP response | no |
+| Registration refused (step 4) | wrong user or password | a final answer other than `200` after the digest | SIP response | yes, 2026-12-01 |
 | No `ACK` (step 4) | the `ACK` is lost for good | none within 64·T1 | Timer H | no |
 | Greeting fails (step 4) | the TTS or the agent fails | an error raised while it rings | the error | no |
 | Second call (step 8) | someone calls while it rings | `INVITE` | SIP request | no |
 | Hung up while ringing (step 8) | the caller's red button | `CANCEL` | SIP request | no |
-| Re-`INVITE` (step 8) | the box changes the audio | `INVITE` with our tag | SIP request | no |
+| Re-`INVITE` (step 8) | the box changes the audio | `INVITE` with our tag | SIP request | yes, 2026-12-01 (holding) |
 | Call out's `200 OK` again (step 8) | the line's `ACK` lost | `200 OK` again | SIP response | no |
 | Unloading while dialing (step 8) | the entry is reloaded | `stop()` | the integration | no |
 | Conversation fails (step 4) | the pipeline or the line fails | an error raised in a turn | the error | no |
@@ -171,10 +183,12 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 3. **Ringing and greeting**: it rings until the greeting is ready, then the line greets, with the caller's name from
    outside (built, tests for the order of the answers, the text and the audio).
 4. **Error paths that leave the line dead**: lost packets, the box gone and back, a refused registration with its
-   repair, no `ACK`, a greeting or a conversation that fails (Error paths; built, tests for each).
+   repair, no `ACK`, a greeting or a conversation that fails, the time granted to the line's own binding (Error
+   paths; built, tests for each).
 5. **Who calls**: the caller's number to a person (the phone book), for the conversation agent.
 6. **Calling out**: the action `mira_fritz.call`, so Mira can call someone of the phone book (built, tests for the
-   phone book check, the digest, listening first, hanging up after the answer, CANCEL, busy and a line in use).
+   phone book check, the digest, the message said first, hanging up after the answer or after silence, CANCEL, busy, a
+   line in use and an assistant that cannot start a conversation).
 7. **A PIN by touch tones**: a caller not on the list (or withheld) may type a PIN, as for the box's answering
    machine, before the line listens.
 8. **More error paths of the protocol**: a second call while one rings, `CANCEL` while ringing, a re-`INVITE`, a
@@ -184,7 +198,10 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 
 ## Open
 
-- Whether the box's `INVITE` reaches the integration in a Docker bridge network (it does on Home Assistant OS).
+- Holding: a FRITZ!Fon holding the call (2026-12-01) sends a re-`INVITE` and plays the box's announcement ("Ihre
+  Verbindung wird gehalten") into the call, and the conversation agent answers it, turn after turn. Whether the line
+  stops listening while held depends on how the box marks the hold (the debug line of the re-`INVITE`). Holding on a
+  mobile is the mobile network's and never reaches the line.
 - Sound quality through a mobile network (8 kHz); G.722 for calls from FRITZ!Fons.
 - Barge-in: the caller's audio while Mira speaks is dropped.
 - Mira treats the line as one of her satellites (an `assist_satellite` with a device; checked against mira-app

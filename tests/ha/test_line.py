@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import wave
 
 from homeassistant.components.assist_pipeline import PipelineEvent, PipelineEventType
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.setup import async_setup_component
 import pytest
@@ -49,6 +49,7 @@ class FakeBox(asyncio.DatagramProtocol):
         self.registers = 0  # REGISTERs received
         self.ignore = 0  # REGISTERs to leave unanswered, as if lost; -1: all
         self.refuse = False  # refuse the line's user and password
+        self.older = ""  # an older binding of the IP phone, listed first
 
     def connection_made(self, transport) -> None:
         self.transport = transport
@@ -78,6 +79,8 @@ class FakeBox(asyncio.DatagramProtocol):
         p = dict(re.findall(r'(\w+)="?([^",]*)"?', auth))
         ha1, ha2 = md5(f"{USER}:fritz.box:{PASSWORD}"), md5(f"REGISTER:{p['uri']}")
         self.digest_ok = p["response"] == md5(f"{ha1}:n0nce:{p['nc']}:{p['cnonce']}:auth:{ha2}")
+        if self.older:
+            head.append(("contact", self.older))
         head.append(("contact", msg.get("contact") + ";expires=1800"))
         self.transport.sendto(Message("SIP/2.0 200 OK", head).encode(), addr)
 
@@ -432,14 +435,34 @@ async def test_LN12_only_someone_of_the_phone_book_is_called(hass, box, entry, f
     await _unload(hass, entry)
 
 
-async def test_LN13_a_call_out_is_answered_and_the_line_listens_first(hass, box, entry, fritz, monkeypatch):
+@pytest.fixture
+def speaks_first(monkeypatch):
+    """Home Assistant's start of a conversation as with an agent that can:
+    the message's audio (0.1 s), recorded with its prompt and whether the
+    line was dialing yet."""
+    started: list[dict] = []
+
+    async def start_conversation(self, start_message=None, extra_system_prompt=None, preannounce=True, **kwargs):
+        started.append(
+            {
+                "message": start_message,
+                "prompt": extra_system_prompt,
+                "preannounce": preannounce,
+                "dialing": self._entry.runtime_data.line.busy,
+            }
+        )
+        await self.async_start_conversation(SimpleNamespace(tts_token="message"))
+
+    monkeypatch.setattr(LineSatellite, "async_internal_start_conversation", start_conversation)
+    return started
+
+
+async def test_LN34_a_call_out_says_its_message_first_then_listens(hass, box, entry, fritz, monkeypatch, speaks_first):
     sip_box, media = fritz
     box.books[0] = ("Telefonbuch", [STEFAN])
-    prompts: list[str] = []
     listening = asyncio.Event()
 
     async def accept(self, audio_stream, **kwargs):
-        prompts.append(self._extra_system_prompt)
         listening.set()
         await anext(audio_stream)
 
@@ -447,14 +470,49 @@ async def test_LN13_a_call_out_is_answered_and_the_line_listens_first(hass, box,
     task = _call_out(hass, conversation=True)
     await _answer(sip_box, media)
     assert await task == {"result": "answered"}
+    [started] = speaks_first
+    assert started["message"] == "Das Paket ist da." and not started["preannounce"] and not started["dialing"]
+    assert "Stefan" in started["prompt"] and '"Das Paket ist da."' in started["prompt"]
+    # The message (0.1 s: 5 packets, the even audio of the fake TTS), then the line listens.
+    said = [await asyncio.wait_for(media.packets.get(), WAIT) for _ in range(5)]
+    assert all(len(set(p[12:])) == 1 for p in said)
     await asyncio.wait_for(listening.wait(), WAIT)
-    assert media.packets.empty()  # it listens before it says anything
-    assert "Stefan" in prompts[0] and "Das Paket ist da." in prompts[0]
     line._call.end()
     await _unload(hass, entry)
 
 
-async def test_LN14_said_and_hung_up(hass, box, entry, fritz, monkeypatch):
+async def test_LN35_nothing_heard_after_the_message_hangs_up(hass, box, entry, fritz, monkeypatch, speaks_first):
+    sip_box, media = fritz
+    box.books[0] = ("Telefonbuch", [STEFAN])
+
+    async def accept(self, audio_stream, **kwargs):
+        self.on_pipeline_event(PipelineEvent(PipelineEventType.RUN_END))  # voice detection gave up: no answer
+
+    line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    task = _call_out(hass, conversation=True)
+    await _answer(sip_box, media)
+    assert await task == {"result": "answered"}
+    bye, _ = await sip_box.request_of("BYE")
+    assert bye.first.startswith("BYE sip:callee@")
+    await asyncio.wait_for(_until(lambda: not line.busy), WAIT)
+    await _unload(hass, entry)
+
+
+async def test_LN36_an_assistant_that_cannot_start_a_conversation_calls_no_one(hass, box, entry, fritz, monkeypatch):
+    sip_box, _ = fritz
+    box.books[0] = ("Telefonbuch", [STEFAN])
+
+    async def accept(self, audio_stream, **kwargs):
+        pass
+
+    line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)  # the test's pipeline: the built-in agent
+    with pytest.raises(HomeAssistantError):
+        await _call_out(hass)
+    assert sip_box.inbox.empty() and not line.busy  # nothing dialed
+    await _unload(hass, entry)
+
+
+async def test_LN14_said_and_hung_up(hass, box, entry, fritz, monkeypatch, speaks_first):
     sip_box, media = fritz
     box.books[0] = ("Telefonbuch", [STEFAN])
 
@@ -468,13 +526,13 @@ async def test_LN14_said_and_hung_up(hass, box, entry, fritz, monkeypatch):
     assert await task == {"result": "answered"}
     bye, _ = await sip_box.request_of("BYE")
     assert bye.first.startswith("BYE sip:callee@")
-    # The answer (0.1 s: 5 packets) went out before the BYE.
-    assert media.packets.qsize() == 5
+    # The message and the answer (0.1 s each: 5 packets) went out before the BYE.
+    assert media.packets.qsize() == 10
     assert line._call is None
     await _unload(hass, entry)
 
 
-async def test_LN15_not_answered_within_30_s(hass, box, entry, fritz, monkeypatch):
+async def test_LN15_not_answered_within_30_s(hass, box, entry, fritz, monkeypatch, speaks_first):
     sip_box, _ = fritz
     box.books[0] = ("Telefonbuch", [STEFAN])
     monkeypatch.setattr("custom_components.mira_fritz.sip.RING_TIMEOUT", 0.2)  # 30 s in the spec
@@ -496,7 +554,7 @@ async def test_LN15_not_answered_within_30_s(hass, box, entry, fritz, monkeypatc
     await _unload(hass, entry)
 
 
-async def test_LN16_busy_is_as_not_answered(hass, box, entry, fritz, monkeypatch):
+async def test_LN16_busy_is_as_not_answered(hass, box, entry, fritz, monkeypatch, speaks_first):
     sip_box, _ = fritz
     box.books[0] = ("Telefonbuch", [STEFAN])
 
@@ -781,3 +839,12 @@ async def test_LN32_unloading_while_dialing_cancels_the_call_out(fritz):
 async def _until(condition) -> None:
     while not condition():
         await asyncio.sleep(0.01)
+
+
+async def test_LN33_the_time_granted_is_that_of_the_lines_own_binding(fritz):
+    box, _ = fritz
+    box.older = f"<sip:{USER}@{LOCAL}:1>;expires=7"  # the old process's port
+    line = await line_at(box)
+    # The refresh at half of its own 1800 s, not of the older binding's 7 s.
+    assert line._refresh.when() - asyncio.get_running_loop().time() > 800
+    line.stop()

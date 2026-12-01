@@ -181,12 +181,12 @@
           "description": "Eine Nummer eines Kontakts aus den gewählten Telefonbüchern."
         },
         "message": {
-          "name": "Anlass",
-          "description": "Warum angerufen wird. Der Assistent sagt es mit eigenen Worten."
+          "name": "Nachricht",
+          "description": "Was gesagt wird, sobald abgenommen wird: wer anruft und warum. Danach hört der Assistent zu."
         },
         "conversation": {
           "name": "Gespräch",
-          "description": "Aus: Der Assistent sagt es und legt auf. An: Das Gespräch geht weiter, bis die andere Seite auflegt."
+          "description": "Aus: Nach der Nachricht und einer Antwort auf das, was zu hören ist, wird aufgelegt. An: Das Gespräch geht weiter, bis die andere Seite auflegt."
         }
       }
     }

@@ -424,11 +424,7 @@ class SipLine(asyncio.DatagramProtocol):
             self.registered.clear()
             self._set_state("refused")
             return
-        expires = EXPIRES
-        if m := re.search(r"expires=(\d+)", msg.get("contact")):
-            expires = int(m[1])
-        elif msg.get("expires").isdigit():
-            expires = int(msg.get("expires"))
+        expires = self._granted(msg)
         _LOGGER.info("registered at the FRITZ!Box as IP phone %s for %d s", self.user, expires)
         self.registered.set()
         self._set_state("registered")
@@ -436,6 +432,17 @@ class SipLine(asyncio.DatagramProtocol):
             self._refresh.cancel()
         # The protocol's own refresh, at half the time granted (line.md).
         self._refresh = asyncio.get_running_loop().call_later(expires / 2, self.register)
+
+    def _granted(self, msg: Message) -> int:
+        """The time granted to the line's own binding (line.md, decision 26):
+        the box lists every binding of the IP phone, older ones too."""
+        own = f"@{self.local_ip}:{self.port}"
+        for contact in ",".join(msg.all("contact")).split(","):
+            if own in contact and (m := re.search(r"expires=(\d+)", contact)):
+                return int(m[1])
+        if msg.get("expires").isdigit():
+            return int(msg.get("expires"))
+        return EXPIRES
 
     # Calls
 
@@ -470,6 +477,7 @@ class SipLine(asyncio.DatagramProtocol):
             return  # the INVITE again: it is being answered
         if self.busy:
             # One call at a time, from the first INVITE on (line.md, decision 21).
+            _LOGGER.info("a call refused: the line is busy")
             self._reply(msg, addr, "486 Busy Here")
             return
         if not may_call(caller(msg), self.allowed):
@@ -489,6 +497,13 @@ class SipLine(asyncio.DatagramProtocol):
         """A re-INVITE in a call (line.md, decision 23): answered with the
         line's SDP; an offer of PCMA or PCMU moves the call's audio."""
         port = call.rtp.transport.get_extra_info("sockname")[1] if call.rtp.transport else 0
+        # How the box holds a call (line.md, Open: holding).
+        direction = re.search(r"a=(sendrecv|sendonly|recvonly|inactive)", msg.body)
+        _LOGGER.debug(
+            "re-INVITE: %s%s",
+            direction[1] if direction else "no direction",
+            ", address 0.0.0.0" if "c=IN IP4 0.0.0.0" in msg.body else "",
+        )
         if msg.body.strip():
             offer = parse_offer(msg.body)
             if offer is None:

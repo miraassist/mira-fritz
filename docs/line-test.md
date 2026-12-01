@@ -74,15 +74,15 @@ Each with what to note: whether it worked, what was heard, and the log lines.
 
 1. In the box, give the IP phone an outgoing number (Telefonie → Telefoniegeräte → the IP phone → "Ausgehende
    Anrufe").
-2. Developer tools → Actions → `mira_fritz.call`, with a number of a contact in the chosen phone books, a reason
-   ("Das Paket ist da.") and, once with and once without, "Conversation"; "Return response" on.
+2. Developer tools → Actions → `mira_fritz.call`, with a number of a contact in the chosen phone books, a message
+   ("Hier ist Mira. Das Paket ist da.") and, once with and once without, "Conversation"; "Return response" on.
 
 | # | Call out | Expected |
 |---|---|---|
-| 1 | Answer, say "Hallo?" | Response `answered`; Mira answers with the reason; without a conversation the line hangs up after it (`the line hung up`) |
-| 2 | Answer, say nothing | After about 15 s `nothing heard after the call out was answered; hanging up` |
+| 1 | Answer, then say "Danke" | Response `answered`; the message at once, then Mira answers; without a conversation the line hangs up after it (`the line hung up`) |
+| 2 | Answer, say nothing after the message | After about 15 s `nothing heard after the message; hanging up` |
 | 3 | Do not answer | After 30 s `not answered within 30 s; cancelled`, response `not_reached` |
 | 4 | Refuse the call | Response `not_reached`, `a call out was not reached: SIP/2.0 486 …` or `603 …` |
-| 5 | Let the mailbox answer | Mira hears the mailbox's greeting in the first turn; note what she does |
+| 5 | Let the mailbox answer | The message runs over the mailbox's greeting; Mira hears its end and says the message again |
 | 6 | A number not in the phone book | An error, nothing dialed |
 
