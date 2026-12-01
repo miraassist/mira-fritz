@@ -6,12 +6,13 @@ Status 2026-12-01: released in 0.3.0 as a proof of concept: the green path only 
 and renewed, a call from inside the house taken with PCMA, three turns with the conversation agent, ended by the
 caller; then steps 2 and 3: a call from outside with an allowed number greeted by its name, one from inside greeted
 without, a withheld number refused. 2026-12-01: calling out (step 6) released in 0.4.0, tested against the played
-box only. The error paths that left the line dead (step 4) and those of the protocol (step 8) built on `main`, not
-released, tested against the played box. Tried on a real FRITZ!Box on 2026-12-01: a refused registration and its
-repair, a second call while one is on the line (busy), holding and taking back from a FRITZ!Fon (two re-`INVITE`s), a
-call out said and hung up, a call out taken by a mailbox; found there: the time granted read from another binding
-(decision 26), the callee waiting for the caller to speak first (decisions 27 to 29), the box's hold announcement
-answered by the conversation agent (Open). Scenarios: [line.feature](line.feature).
+box only. 2026-12-01: the error paths that left the line dead (step 4) and those of the protocol (step 8) released in
+0.5.0, with what trying them on a real FRITZ!Box found: tried there a refused registration and its repair, a second
+call while one is on the line (busy), holding and taking back from a FRITZ!Fon, calls out said and hung up, with a
+conversation, and taken by a mailbox; found there and built: the time granted read from another binding (decision
+26), the message of a call out said first, 1.5 s after it is answered (decisions 27 to 30), holding (decisions 31
+and 32), a restart of Home Assistant that ended nothing (decision 33; tried on the played box only). Scenarios:
+[line.feature](line.feature).
 
 ## Goal
 
@@ -58,6 +59,7 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 | 30 | 2026-12-01 | When the message starts | 1.5 s after the box's `200 OK`, a time, as no signal exists: said at once, its first words were lost on a mobile (2026-12-01), and the mobile network's audio comes already while it rings (measured: the first packet 22 s, the first sound 15 s before the `200 OK`), so neither marks the moment the callee can hear. Somewhat more than the 1 s a person takes to say "Hallo?", so nothing is missed |
 | 31 | 2026-12-01 | The call is held | The line stops listening while it is held, and starts a turn when it is taken back. A FRITZ!Fon holding the call (seen 2026-12-01) sends a re-`INVITE` with `a=sendonly` and plays the box's announcement ("Ihre Verbindung wird gehalten") into the call, which the conversation agent answered turn after turn, and the caller's first words after taking it back went into a turn begun on hold; taking it back is a re-`INVITE` with `a=sendrecv`. Held is `sendonly`, `inactive` or the address `0.0.0.0`; then the turn being heard ends without an answer (its pipeline stopped), an answer being spoken is finished, and the next turn, with the tone, starts with the re-`INVITE` that takes it back. Holding on a mobile is the mobile network's and never reaches the line |
 | 32 | 2026-12-01 | What the caller hears when taking a held call back | A sentence, as the greeting: "Da bist du ja wieder." ("There you are again."), in the pipeline's language, then the line listens. Tried with the tone alone (2026-12-01), the caller was unsure whether the line listened at all: a phone has no light to show it. The sentence is made while the call is held, with the pipeline's TTS as Home Assistant makes an announcement's, so it is there at once; it is not in the conversation agent's chat log, as it is no answer. Where it cannot be made (Home Assistant's error), the tone, as for the greeting |
+| 33 | 2026-12-01 | The line stops (unloaded, or Home Assistant stopping) | It ends what it holds while it can still send: a call out ringing gets `CANCEL` (decision 25), a call on the line `BYE`, a call ringing in `503 Service Unavailable`; then it closes. It stops on Home Assistant's stop event too, as Home Assistant unloads no integration when it stops: tried on a real box (2026-12-01), a restart while a call out rang sent nothing, and the callee's phone rang on until the mailbox took it |
 
 ## Setting up (step 1)
 
@@ -146,6 +148,9 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 - **Lost `ACK` of a call out** (decision 24): a `200 OK` to the call out's `INVITE` after it was answered → `ACK` again.
 - **Unloading while dialing** (decision 25): `stop()` sends the `CANCEL` before the line closes; `dial` then answers
   None.
+- **Stopping** (decision 33): on unloading and on Home Assistant's `homeassistant_stop`, `stop()` answers a call ringing
+  in `503`, cancels a call out ringing, hangs up a call on the line (`BYE`), then closes; a second `stop()` does
+  nothing.
 
 ## State table
 
@@ -178,6 +183,7 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 | Taken back (step 8) | taking it back | re-`INVITE` with `a=sendrecv` | SIP request | yes, 2026-12-01 |
 | Call out's `200 OK` again (step 8) | the line's `ACK` lost | `200 OK` again | SIP response | no |
 | Unloading while dialing (step 8) | the entry is reloaded | `stop()` | the integration | no |
+| Home Assistant stops (step 8) | a restart, an update | `homeassistant_stop` | Home Assistant's event | no |
 | Conversation fails (step 4) | the pipeline or the line fails | an error raised in a turn | the error | no |
 
 ## Steps
@@ -198,7 +204,8 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 7. **A PIN by touch tones**: a caller not on the list (or withheld) may type a PIN, as for the box's answering
    machine, before the line listens.
 8. **More error paths of the protocol**: a second call while one rings, `CANCEL` while ringing, a re-`INVITE`,
-   holding, a call out's `200 OK` again, unloading while dialing (More error paths; built, tests for each).
+   holding, a call out's `200 OK` again, unloading while dialing, Home Assistant stopping (More error paths; built,
+   tests for each).
 9. **Error paths of the conversation**: a call left open with nobody on it, a pipeline that fails at once, a TTS at
    another sample rate, an announcement or a media player asked of the line; each with its trace.
 

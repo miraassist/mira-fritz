@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import wave
 
 from homeassistant.components.assist_pipeline import PipelineEvent, PipelineEventType
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.setup import async_setup_component
@@ -896,3 +897,43 @@ async def test_LN37_held_the_line_stops_listening_taken_back_it_listens_again(ha
     assert all(len(set(p[12:])) == 1 for p in back)
     line._call.end()
     await _unload(hass, entry)
+
+
+async def test_LN38_home_assistant_stopping_cancels_a_call_out(hass, box, entry, fritz, monkeypatch, speaks_first):
+    sip_box, _ = fritz
+    box.books[0] = ("Telefonbuch", [STEFAN])
+
+    async def accept(self, audio_stream, **kwargs):
+        pass
+
+    line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    task = _call_out(hass)
+    invite, addr = await sip_box.request_of("INVITE")
+    sip_box.respond(invite, addr, "180 Ringing")
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    cancel, _ = await sip_box.request_of("CANCEL")
+    assert cancel.get("call-id") == invite.get("call-id")
+    assert await task == {"result": "not_reached"}
+    assert line._stopped
+    await _unload(hass, entry)  # stopping again does nothing
+
+
+async def test_LN39_stopping_hangs_up_a_call_on_the_line(fritz):
+    box, media = fritz
+    line = await line_at(box)
+    taken: asyncio.Queue = asyncio.Queue()
+    line.on_call = taken.put_nowait
+    await take_call(box, media, line)
+    call = await asyncio.wait_for(taken.get(), WAIT)
+    line.stop()
+    bye, _ = await box.request_of("BYE")
+    assert bye.get("call-id") == "call-1" and bye.first.startswith("BYE sip:**610@")
+    assert call.ended.is_set()
+
+
+async def test_LN40_stopping_refuses_a_call_that_rings(fritz):
+    box, media = fritz
+    line, _ready, stopped = await _ringing_line(box, media)
+    line.stop()
+    assert (await box.final()).status == 503
+    await asyncio.wait_for(_until(lambda: stopped), WAIT)  # the greeting stopped

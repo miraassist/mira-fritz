@@ -8,8 +8,8 @@ import asyncio
 import socket
 
 from homeassistant.components.network import async_get_source_ip
-from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
 
@@ -38,8 +38,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: FritzConfigEntry) -> boo
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
     if entry.options.get(CONF_LINE_USER) and entry.options.get(CONF_LINE_PASSWORD):
-        coordinator.line = await _start_line(hass, entry)
-        entry.async_on_unload(coordinator.line.stop)
+        coordinator.line = line = await _start_line(hass, entry)
+        entry.async_on_unload(line.stop)
+
+        @callback
+        def stopping(_event: Event) -> None:
+            # Home Assistant unloads nothing when it stops; the line ends its calls then too (line.md, decision 33).
+            line.stop()
+
+        entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stopping))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     # Told after a call instead of asking every minute (fritz.md).
     monitor = CallMonitor(entry.data[CONF_HOST], coordinator.monitor_connected, coordinator.call_ended)

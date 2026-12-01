@@ -352,6 +352,7 @@ class SipLine(asyncio.DatagramProtocol):
         self._answering: set[asyncio.Task] = set()  # calls being taken
         self._ringing: dict[str, tuple[Message, tuple, asyncio.Task]] = {}  # their INVITE, until answered
         self._stop_dialing: Callable[[], None] | None = None
+        self._stopped = False
         self._call: Call | None = None
         self._pending: dict[str, Call] = {}  # answered, waiting for the ACK
         self._tags: dict[str, str] = {}
@@ -374,14 +375,24 @@ class SipLine(asyncio.DatagramProtocol):
         self.register()
 
     def stop(self) -> None:
+        """Unloaded, or Home Assistant stopping (line.md, decision 33): the
+        line ends what it holds while it can still send, then closes."""
+        if self._stopped:
+            return
+        self._stopped = True
         if self._refresh:
             self._refresh.cancel()
         if self._reg_task:
             self._reg_task.cancel()
+        for invite, addr, _task in self._ringing.values():
+            self._reply(invite, addr, "503 Service Unavailable")  # a call ringing is refused
+        self._ringing.clear()
         for task in self._answering:
             task.cancel()
         if self._stop_dialing:
-            self._stop_dialing()  # CANCEL while the line can still send it (line.md, decision 25)
+            self._stop_dialing()  # CANCEL (line.md, decision 25)
+        if self._call:
+            self.hang_up(self._call)  # BYE
         if self._call:
             self._call.end()
         if self.transport:

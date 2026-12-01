@@ -209,3 +209,21 @@ Feature: Calling Assist (docs/spec/line.md)
     When the box sends a re-INVITE with a=sendonly
     Then the turn being heard ends without an answer and no new turn starts
     And when the box sends a re-INVITE with a=sendrecv, the line says "There you are again." and listens again
+
+  @step8
+  Scenario: LN-38 Home Assistant stopping cancels a call out
+    Given a call out that rings
+    When Home Assistant stops
+    Then the line sends CANCEL and the call out is not reached
+
+  @step8
+  Scenario: LN-39 Stopping hangs up a call on the line
+    Given a call on the line
+    When the line is stopped
+    Then it sends BYE to the other side
+
+  @step8
+  Scenario: LN-40 Stopping refuses a call that rings
+    Given a call that rings while its greeting is made
+    When the line is stopped
+    Then it answers the INVITE 503 Service Unavailable
