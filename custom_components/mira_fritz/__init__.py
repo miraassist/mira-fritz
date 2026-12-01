@@ -91,6 +91,9 @@ async def _options_changed(hass: HomeAssistant, entry: FritzConfigEntry) -> None
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: FritzConfigEntry) -> bool:
+    if entry.runtime_data.line is not None:
+        # Before its entities go, so the end of a call is still told (line.md, decision 38).
+        entry.runtime_data.line.stop()
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         await hass.async_add_executor_job(entry.runtime_data.box.close)

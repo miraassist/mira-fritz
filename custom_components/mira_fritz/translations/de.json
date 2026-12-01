@@ -56,6 +56,16 @@
       }
     },
     "event": {
+      "line_calls": {
+        "name": "Anrufe",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "call_ended": "Anruf beendet"
+            }
+          }
+        }
+      },
       "calls": {
         "name": "Anrufe",
         "state_attributes": {
@@ -170,7 +180,7 @@
     },
     "call": {
       "name": "Anrufen",
-      "description": "Ruft jemanden aus den gewählten Telefonbüchern über das Telefon für Assist an. Die Antwort kommt, sobald abgenommen wird oder der Anruf scheitert.",
+      "description": "Ruft jemanden aus den gewählten Telefonbüchern über das Telefon für Assist an. Die Antwort kommt, sobald gewählt ist; wie der Anruf endet, meldet das Ereignis \"Anruf beendet\" des Telefons für Assist.",
       "fields": {
         "config_entry_id": {
           "name": "FRITZ!Box",

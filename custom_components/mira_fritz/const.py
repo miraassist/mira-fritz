@@ -23,6 +23,7 @@ CALL_DAYS = 7
 
 EVENT_NEW_MESSAGE = "new_message"
 EVENT_MISSED_CALL = "missed_call"
+EVENT_CALL_ENDED = "call_ended"  # docs/spec/line.md, The end of a call
 
 # A caller the box has no name for, in Home Assistant's language.
 UNKNOWN = {"de": "unbekannt"}

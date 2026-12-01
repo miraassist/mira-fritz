@@ -79,10 +79,10 @@ Each with what to note: whether it worked, what was heard, and the log lines.
 
 | # | Call out | Expected |
 |---|---|---|
-| 1 | Answer, then say "Danke" | Response `answered`; the message at once, then Mira answers; without a conversation the line hangs up after it (`the line hung up`) |
+| 1 | Answer, then say "Danke" | Response `dialing` at once; the message 1.5 s after answering, then Mira answers; without a conversation the line hangs up after it (`the line hung up`) |
 | 2 | Answer, say nothing after the message | After about 15 s `nothing heard after the message; hanging up` |
-| 3 | Do not answer | After 30 s `not answered within 30 s; cancelled`, response `not_reached` |
-| 4 | Refuse the call | Response `not_reached`, `a call out was not reached: SIP/2.0 486 …` or `603 …` |
+| 3 | Do not answer | After 30 s `not answered within 30 s; cancelled`, `call_ended` with `not_reached` |
+| 4 | Refuse the call | `call_ended` with `not_reached`, `a call out was not reached: SIP/2.0 486 …` or `603 …` |
 | 5 | Let the mailbox answer | The message runs over the mailbox's greeting; Mira hears its end and says the message again |
 | 6 | A number not in the phone book | An error, nothing dialed |
 

@@ -15,7 +15,9 @@ import wave
 from homeassistant.components.assist_pipeline import PipelineEvent, PipelineEventType
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er, issue_registry as ir
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.setup import async_setup_component
 import pytest
 
@@ -388,6 +390,28 @@ async def test_LN04_hanging_up_ends_the_conversation(hass, box, entry, fritz, mo
 STEFAN = Contact("Stefan", [{"number": "0171 1234567", "type": "mobile", "main": True}])
 
 
+def _ended(hass, entry) -> list[dict]:
+    """The data of every call_ended of the line's entity "Calls", as they come."""
+    entity_id = er.async_get(hass).async_get_entity_id("event", DOMAIN, f"{entry.entry_id}_line-calls")
+    assert entity_id
+    seen: list[dict] = []
+
+    @callback
+    def changed(event) -> None:
+        state = event.data["new_state"]
+        if state is not None and state.attributes.get("event_type") == "call_ended":
+            seen.append({k: state.attributes[k] for k in ("call_id", "direction", "reason", "seconds")})
+
+    async_track_state_change_event(hass, [entity_id], changed)
+    return seen
+
+
+def _dialing(response: dict) -> str:
+    """The call_id of a response of a call dialed."""
+    assert response["result"] == "dialing" and re.fullmatch(r"[0-9a-f]{32}", response["call_id"])
+    return response["call_id"]
+
+
 def _call_out(hass, number="+49 171 1234567", conversation=False):
     return hass.async_create_task(
         hass.services.async_call(
@@ -400,7 +424,7 @@ def _call_out(hass, number="+49 171 1234567", conversation=False):
     )
 
 
-async def _answer(sip_box: FakeBox, media: FakeMedia) -> None:
+async def _answer(sip_box: FakeBox, media: FakeMedia) -> Message:
     """The box asks for the digest, then the callee's phone rings and is answered."""
     invite, addr = await sip_box.request_of("INVITE")
     assert invite.first.startswith("INVITE sip:01711234567@")  # dialed in the box's form
@@ -414,6 +438,7 @@ async def _answer(sip_box: FakeBox, media: FakeMedia) -> None:
     sip_box.respond(invite, addr, "200 OK", offer(media.transport.get_extra_info("sockname")[1]), [contact])
     ack, _ = await sip_box.request_of("ACK")
     assert ack.first.startswith("ACK sip:callee@")
+    return invite
 
 
 async def _unload(hass, entry) -> None:
@@ -452,6 +477,7 @@ def speaks_first(monkeypatch):
                 "dialing": self._entry.runtime_data.line.busy,
             }
         )
+        self._conversation_id = "conversation-1"  # as Home Assistant's start of a conversation sets it
         await self.async_start_conversation(SimpleNamespace(tts_token="message"))
 
     monkeypatch.setattr(LineSatellite, "async_internal_start_conversation", start_conversation)
@@ -471,7 +497,7 @@ async def test_LN34_a_call_out_says_its_message_first_then_listens(hass, box, en
     line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
     task = _call_out(hass, conversation=True)
     await _answer(sip_box, media)
-    assert await task == {"result": "answered"}
+    _dialing(await task)
     [started] = speaks_first
     assert started["message"] == "Das Paket ist da." and not started["preannounce"] and not started["dialing"]
     assert "Stefan" in started["prompt"] and '"Das Paket ist da."' in started["prompt"]
@@ -493,7 +519,7 @@ async def test_LN35_nothing_heard_after_the_message_hangs_up(hass, box, entry, f
     line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
     task = _call_out(hass, conversation=True)
     await _answer(sip_box, media)
-    assert await task == {"result": "answered"}
+    _dialing(await task)
     bye, _ = await sip_box.request_of("BYE")
     assert bye.first.startswith("BYE sip:callee@")
     await asyncio.wait_for(_until(lambda: not line.busy), WAIT)
@@ -525,7 +551,7 @@ async def test_LN14_said_and_hung_up(hass, box, entry, fritz, monkeypatch, speak
     line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
     task = _call_out(hass)
     await _answer(sip_box, media)
-    assert await task == {"result": "answered"}
+    _dialing(await task)
     bye, _ = await sip_box.request_of("BYE")
     assert bye.first.startswith("BYE sip:callee@")
     # The message and the answer (0.1 s each: 5 packets) went out before the BYE.
@@ -543,12 +569,15 @@ async def test_LN15_not_answered_within_30_s(hass, box, entry, fritz, monkeypatc
         pass
 
     line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    ended = _ended(hass, entry)
     task = _call_out(hass)
     invite, addr = await sip_box.request_of("INVITE")
     sip_box.respond(invite, addr, "180 Ringing")
     cancel, _ = await sip_box.request_of("CANCEL")
     assert cancel.get("cseq") == invite.get("cseq").replace("INVITE", "CANCEL")
-    assert await task == {"result": "not_reached"}
+    call_id = _dialing(await task)
+    await asyncio.wait_for(_until(lambda: ended), WAIT)
+    assert ended == [{"call_id": call_id, "direction": "out", "reason": "not_reached", "seconds": 0}]
     sip_box.respond(invite, addr, "487 Request Terminated")
     ack, _ = await sip_box.request_of("ACK")  # the INVITE's 487 is acknowledged
     assert ack.get("call-id") == invite.get("call-id")
@@ -568,8 +597,8 @@ async def test_LN16_busy_is_as_not_answered(hass, box, entry, fritz, monkeypatch
     invite, addr = await sip_box.request_of("INVITE")
     sip_box.respond(invite, addr, "486 Busy Here")
     await sip_box.request_of("ACK")
-    assert await task == {"result": "not_reached"}
-    assert not line.busy
+    _dialing(await task)
+    await asyncio.wait_for(_until(lambda: not line.busy), WAIT)
     await _unload(hass, entry)
 
 
@@ -907,13 +936,16 @@ async def test_LN38_home_assistant_stopping_cancels_a_call_out(hass, box, entry,
         pass
 
     line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    ended = _ended(hass, entry)
     task = _call_out(hass)
     invite, addr = await sip_box.request_of("INVITE")
     sip_box.respond(invite, addr, "180 Ringing")
     hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
     cancel, _ = await sip_box.request_of("CANCEL")
     assert cancel.get("call-id") == invite.get("call-id")
-    assert await task == {"result": "not_reached"}
+    _dialing(await task)
+    await asyncio.wait_for(_until(lambda: ended), WAIT)
+    assert ended[0]["reason"] == "not_reached"
     assert line._stopped
     await _unload(hass, entry)  # stopping again does nothing
 
@@ -937,3 +969,129 @@ async def test_LN40_stopping_refuses_a_call_that_rings(fritz):
     line.stop()
     assert (await box.final()).status == 503
     await asyncio.wait_for(_until(lambda: stopped), WAIT)  # the greeting stopped
+
+
+async def test_LN41_the_response_comes_when_dialed(hass, box, entry, fritz, monkeypatch, speaks_first):
+    sip_box, media = fritz
+    box.books[0] = ("Telefonbuch", [STEFAN])
+
+    async def accept(self, audio_stream, **kwargs):
+        await anext(audio_stream)
+
+    line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    task = _call_out(hass)
+    await sip_box.request_of("INVITE")
+    # Answered before the box has answered the INVITE at all.
+    response = await asyncio.wait_for(task, WAIT)
+    _dialing(response)
+    assert response["conversation_id"] == "conversation-1" and line.busy
+    line.stop()
+    await _unload(hass, entry)
+
+
+async def test_LN42_the_callee_hangs_up_one_call_ended_without_number_or_name(
+    hass, box, entry, fritz, monkeypatch, speaks_first
+):
+    sip_box, media = fritz
+    box.books[0] = ("Telefonbuch", [STEFAN])
+
+    async def accept(self, audio_stream, **kwargs):
+        await anext(audio_stream)
+
+    line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    ended = _ended(hass, entry)
+    task = _call_out(hass, conversation=True)
+    invite = await _answer(sip_box, media)
+    call_id = _dialing(await task)
+    sip_box.request("BYE", line, call_id=invite.get("call-id"))
+    await asyncio.wait_for(_until(lambda: ended and not line.busy), WAIT)
+    assert ended == [{"call_id": call_id, "direction": "out", "reason": "hung_up", "seconds": 0}]
+    state = hass.states.get(er.async_get(hass).async_get_entity_id("event", DOMAIN, f"{entry.entry_id}_line-calls"))
+    assert "1711234567" not in str(state.attributes) and "Stefan" not in str(state.attributes)
+    await _unload(hass, entry)
+    assert len(ended) == 1  # once, also when the line stops after
+
+
+async def test_LN43_the_lines_own_hang_ups_name_their_reason(hass, box, entry, fritz, monkeypatch, speaks_first):
+    sip_box, media = fritz
+    box.books[0] = ("Telefonbuch", [STEFAN])
+    answer = {"now": False}
+
+    async def accept(self, audio_stream, **kwargs):
+        if answer["now"]:
+            self.on_pipeline_event(PipelineEvent(PipelineEventType.TTS_END, {"tts_output": {"token": "t"}}))
+        self.on_pipeline_event(PipelineEvent(PipelineEventType.RUN_END))
+
+    line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    ended = _ended(hass, entry)
+    task = _call_out(hass, conversation=True)  # nothing said after the message
+    await _answer(sip_box, media)
+    await task
+    await sip_box.request_of("BYE")
+    await asyncio.wait_for(_until(lambda: len(ended) == 1 and not line.busy), WAIT)
+    answer["now"] = True
+    task = _call_out(hass)  # an answer, without a conversation
+    await _answer(sip_box, media)
+    await task
+    await sip_box.request_of("BYE")
+    await asyncio.wait_for(_until(lambda: len(ended) == 2), WAIT)
+    assert [e["reason"] for e in ended] == ["silence", "done"]
+    await _unload(hass, entry)
+
+
+async def test_LN44_a_call_taken_ends_with_its_own_call_id(hass, box, entry, fritz, monkeypatch):
+    sip_box, media = fritz
+    fail = {"now": False}
+
+    async def accept(self, audio_stream, **kwargs):
+        if fail["now"]:
+            raise RuntimeError("the pipeline is gone")
+        await anext(audio_stream)
+
+    line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    ended = _ended(hass, entry)
+    await take_call(sip_box, media, line)
+    await asyncio.wait_for(_until(lambda: line._call is not None), WAIT)
+    sip_box.request("BYE", line)
+    await asyncio.wait_for(_until(lambda: ended and not line.busy), WAIT)
+    fail["now"] = True
+    while not sip_box.inbox.empty():
+        sip_box.inbox.get_nowait()  # the 200 OK to the BYE
+    await take_call(sip_box, media, line)
+    await sip_box.request_of("BYE")
+    await asyncio.wait_for(_until(lambda: len(ended) == 2), WAIT)
+    assert [(e["direction"], e["reason"]) for e in ended] == [("in", "hung_up"), ("in", "failed")]
+    assert all(re.fullmatch(r"[0-9a-f]{32}", e["call_id"]) for e in ended) and ended[0]["call_id"] != ended[1]["call_id"]
+    await _unload(hass, entry)
+
+
+async def test_LN45_stopping_ends_a_call_with_reason_stopped(hass, box, entry, fritz, monkeypatch):
+    sip_box, media = fritz
+
+    async def accept(self, audio_stream, **kwargs):
+        await anext(audio_stream)
+
+    line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    ended = _ended(hass, entry)
+    await take_call(sip_box, media, line)
+    await asyncio.wait_for(_until(lambda: line._call is not None), WAIT)
+    await _unload(hass, entry)
+    assert [e["reason"] for e in ended] == ["stopped"]
+
+
+async def test_LN46_a_call_out_not_reached_ends_with_not_reached(hass, box, entry, fritz, monkeypatch, speaks_first):
+    sip_box, _ = fritz
+    box.books[0] = ("Telefonbuch", [STEFAN])
+
+    async def accept(self, audio_stream, **kwargs):
+        pass
+
+    line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    ended = _ended(hass, entry)
+    task = _call_out(hass)
+    invite, addr = await sip_box.request_of("INVITE")
+    sip_box.respond(invite, addr, "486 Busy Here")
+    call_id = _dialing(await task)
+    await asyncio.wait_for(_until(lambda: ended and not line.busy), WAIT)
+    assert ended == [{"call_id": call_id, "direction": "out", "reason": "not_reached", "seconds": 0}]
+    await _unload(hass, entry)

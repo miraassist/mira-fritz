@@ -227,3 +227,41 @@ Feature: Calling Assist (docs/spec/line.md)
     Given a call that rings while its greeting is made
     When the line is stopped
     Then it answers the INVITE 503 Service Unavailable
+
+  @step10
+  Scenario: LN-41 The response comes when dialed and names the call and its conversation
+    Given the line is registered and a number of the phone book
+    When mira_fritz.call is called
+    Then it answers once the INVITE is sent, before the callee answers
+    And the response has result "dialing", a call_id of 32 hex digits and the conversation_id of the message
+
+  @step10
+  Scenario: LN-42 The callee hangs up: one call_ended, without number or name
+    Given a call out answered
+    When the box sends BYE
+    Then the entity "Calls" of the line's device fires call_ended once, with the response's call_id, direction "out", reason "hung_up" and seconds
+    And its data hold no number and no name
+
+  @step10
+  Scenario: LN-43 The line's own hang-ups name their reason
+    Given a call out answered
+    When the line hangs up after nothing was said, or after its answer without a conversation
+    Then call_ended comes with reason "silence", or "done"
+
+  @step10
+  Scenario: LN-44 A call taken ends with its own call_id
+    Given a call taken from inside the house
+    When the caller hangs up, or the conversation fails
+    Then call_ended comes with direction "in", a new call_id, and reason "hung_up", or "failed"
+
+  @step10
+  Scenario: LN-45 Stopping ends a call with reason stopped
+    Given a call on the line
+    When the integration is unloaded
+    Then call_ended comes with reason "stopped" before the entity is gone
+
+  @step10
+  Scenario: LN-46 A call out not reached ends with not_reached
+    Given a call out
+    When the box answers the INVITE with 486 Busy Here
+    Then call_ended comes once, with reason "not_reached" and seconds 0

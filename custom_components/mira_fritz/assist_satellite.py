@@ -12,6 +12,7 @@ import io
 import logging
 import math
 import sys
+import uuid
 import wave
 
 from homeassistant.components import tts
@@ -30,7 +31,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import FritzConfigEntry
-from .sip import Call
+from .sip import Call, ended
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -173,15 +174,16 @@ class LineSatellite(AssistSatelliteEntity):
         if stream is not None:
             self._greeting = await _pcm(stream)
 
-    async def async_call_out(self, number: str, name: str, message: str, conversation: bool) -> str:
-        """Calls someone of the phone book (line.md, Calling out): `answered`
-        once they answer, the conversation going on in the background;
-        `not_reached` or `line_busy` else. The message is made before
-        dialing, by Home Assistant's own start of a conversation (decision 27);
-        its error fails the action."""
+    async def async_call_out(self, number: str, name: str, message: str, conversation: bool) -> dict[str, str]:
+        """Calls someone of the phone book (line.md, Calling out): `dialing`
+        as soon as it is dialed, with the call's id and its conversation's;
+        its end, whatever it is, comes as `call_ended` (step 10). `line_busy`
+        when the line is in use. The message is made before dialing, by Home
+        Assistant's own start of a conversation (decision 27); its error fails
+        the action."""
         line = self._entry.runtime_data.line
         if line.busy:
-            return "line_busy"
+            return {"result": "line_busy"}
         self._greeting = None
         await self.async_internal_start_conversation(
             start_message=message,
@@ -189,18 +191,32 @@ class LineSatellite(AssistSatelliteEntity):
             preannounce=False,
         )
         said, self._greeting = self._greeting, None
+        conversation_id = self._conversation_id
         if line.busy:
-            return "line_busy"  # a call came in while the message was made
-        call = await line.dial(number, name)
+            return {"result": "line_busy"}  # a call came in while the message was made
+        call_id = uuid.uuid4().hex
+        # Started at once (eagerly), so the line is busy before the action answers.
+        self._task = self._entry.async_create_background_task(
+            self.hass, self._dial(number, name, call_id, said, conversation), "mira_fritz call out"
+        )
+        return {"result": "dialing", "call_id": call_id, "conversation_id": conversation_id}
+
+    async def _dial(self, number: str, name: str, call_id: str, said: bytes | None, conversation: bool) -> None:
+        """Dials, then talks; a call not reached ends here (decision 36)."""
+        line = self._entry.runtime_data.line
+        try:
+            call = await line.dial(number, name, call_id)
+        except Exception:
+            _LOGGER.exception("dialing failed")
+            line.on_ended(ended(call_id, "out", "failed", 0))
+            return
         if call is None:
-            return "not_reached"
+            line.on_ended(ended(call_id, "out", "not_reached", 0))
+            return
         self._call = call
         call.on_end.append(self._hung_up)
         call.on_hold = lambda held: self._held(call, held)
-        self._task = self._entry.async_create_background_task(
-            self.hass, self._converse_out(call, said, conversation), "mira_fritz call out"
-        )
-        return "answered"
+        await self._converse_out(call, said, conversation)
 
     async def _converse_out(self, call: Call, said: bytes | None, conversation: bool) -> None:
         await self._hanging_up_on_error(call, self._talk_out(call, said, conversation))
@@ -214,10 +230,10 @@ class LineSatellite(AssistSatelliteEntity):
         answered = await self._turn(call, said, "message")
         if not answered and not call.held:
             _LOGGER.info("nothing heard after the message; hanging up")
-            line.hang_up(call)
+            line.hang_up(call, "silence")
             return
         if not conversation:
-            line.hang_up(call)
+            line.hang_up(call, "done")
             return
         await self._go_on(call)
 
@@ -272,7 +288,7 @@ class LineSatellite(AssistSatelliteEntity):
             raise
         except Exception:
             _LOGGER.exception("the conversation on the line failed; hanging up")
-            self._entry.runtime_data.line.hang_up(call)
+            self._entry.runtime_data.line.hang_up(call, "failed")
 
     async def _talk(self, call: Call) -> None:
         first, self._greeting = self._greeting, None

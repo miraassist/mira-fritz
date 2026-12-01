@@ -12,6 +12,7 @@ import hashlib
 import logging
 import random
 import re
+import uuid
 
 from . import g711
 
@@ -273,7 +274,9 @@ class Call:
     """A call: its audio, the other side's name from the box's phone book
     (empty when it has none, and inside the house), whether it has ended, and
     whether it is on the line or held (`taken`, set unless held; `on_hold` is
-    told of each change). A call the line made has its dialog."""
+    told of each change). A call the line made has its dialog. Its `id` names
+    it to Mira, `direction` is "in" or "out", `answered` when it was answered
+    or taken (the loop's time), `reason` why it ended (line.md, step 10)."""
 
     call_id: str
     rtp: Rtp
@@ -284,6 +287,10 @@ class Call:
     on_end: list[Callable[[], None]] = field(default_factory=list)
     taken: asyncio.Event = field(default_factory=asyncio.Event)
     on_hold: Callable[[bool], None] = lambda _held: None
+    direction: str = "in"
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    answered: float = 0.0
+    reason: str = ""
 
     def __post_init__(self) -> None:
         self.taken.set()
@@ -302,13 +309,19 @@ class Call:
         _LOGGER.debug("the call is %s", "held" if held else "taken back")
         self.on_hold(held)
 
-    def end(self) -> None:
+    def end(self, reason: str = "") -> None:
         if self.ended.is_set():
             return
+        self.reason = reason or self.reason
         self.ended.set()
         self.rtp.close()
         for f in self.on_end:
             f()
+
+
+def ended(call_id: str, direction: str, reason: str, seconds: int) -> dict[str, str | int]:
+    """The data of `call_ended` (line.md, The end of a call): no number, no name."""
+    return {"call_id": call_id, "direction": direction, "reason": reason, "seconds": seconds}
 
 
 async def _ready(_call: Call) -> None:
@@ -338,6 +351,8 @@ class SipLine(asyncio.DatagramProtocol):
         self.on_call: Callable[[Call], None] = lambda _call: None
         self.on_ring: Callable[[Call], Awaitable[None]] = _ready
         self.on_state: Callable[[str], None] = lambda _state: None
+        # Told of the end of every call taken or dialed (line.md, step 10).
+        self.on_ended: Callable[[dict[str, str | int]], None] = lambda _data: None
         self.state = ""
         self.registered = asyncio.Event()
         self.port = 0
@@ -392,9 +407,9 @@ class SipLine(asyncio.DatagramProtocol):
         if self._stop_dialing:
             self._stop_dialing()  # CANCEL (line.md, decision 25)
         if self._call:
-            self.hang_up(self._call)  # BYE
+            self.hang_up(self._call, "stopped")  # BYE
         if self._call:
-            self._call.end()
+            self._call.end("stopped")
         if self.transport:
             self.transport.close()
 
@@ -581,12 +596,15 @@ class SipLine(asyncio.DatagramProtocol):
                 return
             if self._ringing.pop(call_id, None) is None:
                 return  # cancelled meanwhile
+            # Taken from now on: its end is told (line.md, step 10).
+            call.answered = loop.time()
+            self._report(call)
             sdp = answer_sdp(self.local_ip, port, offer.codec)
             if not await _repeat(lambda: self._reply(msg, addr, "200 OK", sdp), call.acked):
                 # line.md, decision 19.
                 _LOGGER.error("the FRITZ!Box never acknowledged a call taken; hanging up")
                 self._pending.pop(call_id, None)
-                self.hang_up(call)
+                self.hang_up(call, "failed")
         except asyncio.CancelledError:
             self._forget(call)
             raise
@@ -615,17 +633,23 @@ class SipLine(asyncio.DatagramProtocol):
         if self._call and self._call.call_id == msg.get("call-id"):
             _LOGGER.info("the other side hung up")
             self._responses.pop(self._call.call_id, None)
-            self._call.end()
+            self._call.end("hung_up")
 
     def _ended(self) -> None:
         self._call = None
 
+    def _report(self, call: Call) -> None:
+        loop = asyncio.get_running_loop()
+        call.on_end.append(
+            lambda: self.on_ended(ended(call.id, call.direction, call.reason, round(loop.time() - call.answered)))
+        )
+
     # Calling out (line.md, Calling out)
 
-    async def dial(self, number: str, name: str = "") -> Call | None:
+    async def dial(self, number: str, name: str = "", id: str = "") -> Call | None:
         """Calls a number through the box: the call once answered (200 OK,
         then ACK), None when it was not reached (refused, busy, or not answered
-        within RING_TIMEOUT, then CANCEL)."""
+        within RING_TIMEOUT, then CANCEL). `id` names the call to Mira."""
         loop = asyncio.get_running_loop()
         self._dialing = True
         _, rtp = await loop.create_datagram_endpoint(lambda: Rtp(g711.PCMA, None), local_addr=(self.local_ip, 0))
@@ -688,11 +712,14 @@ class SipLine(asyncio.DatagramProtocol):
                     self._request("ACK", dialog.target, call_id, local, dialog.remote, dialog.cseq, f"z9hG4bK{_token()}")
                     if answer is None:
                         _LOGGER.warning("a call out was answered with neither PCMA nor PCMU; hung up")
-                        call = Call(call_id, rtp, name, dialog)
-                        self.hang_up(call)
+                        call = Call(call_id, rtp, name, dialog, direction="out")
+                        self.hang_up(call, "failed")
                         break
                     rtp.codec, rtp.remote = answer.codec, (answer.host, answer.port)
-                    call = Call(call_id, rtp, name, dialog)
+                    call = Call(call_id, rtp, name, dialog, direction="out")
+                    call.id = id or call.id
+                    call.answered = loop.time()
+                    self._report(call)
                     self._call = call
                     call.on_end.append(self._ended)
                     # From now on only a 200 OK again (our ACK lost: ACK again, line.md, decision 24),
@@ -731,15 +758,16 @@ class SipLine(asyncio.DatagramProtocol):
         self._request("ACK", target, call_id, local, msg.get("to"), state["cseq"], f"z9hG4bK{_token()}")
         self._request("BYE", target, call_id, local, msg.get("to"), state["cseq"] + 1, f"z9hG4bK{_token()}")
 
-    def hang_up(self, call: Call) -> None:
-        """Ends a call, taken or made: BYE, and the call is over."""
+    def hang_up(self, call: Call, reason: str) -> None:
+        """Ends a call, taken or made: BYE, and the call is over, for the
+        reason given (line.md, The end of a call)."""
         if call.dialog is None or call.ended.is_set():
             return
         call.dialog.cseq += 1
         d = call.dialog
         self._request("BYE", d.target, call.call_id, d.local, d.remote, d.cseq, f"z9hG4bK{_token()}")
         _LOGGER.info("the line hung up")
-        call.end()
+        call.end(reason)
 
     def _request(
         self,

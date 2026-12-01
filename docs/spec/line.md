@@ -11,8 +11,9 @@ box only. 2026-12-01: the error paths that left the line dead (step 4) and those
 call while one is on the line (busy), holding and taking back from a FRITZ!Fon, calls out said and hung up, with a
 conversation, and taken by a mailbox; found there and built: the time granted read from another binding (decision
 26), the message of a call out said first, 1.5 s after it is answered (decisions 27 to 30), holding (decisions 31
-and 32), a restart of Home Assistant that ended nothing (decision 33; tried on the played box only). Scenarios:
-[line.feature](line.feature).
+and 32), a restart of Home Assistant that ended nothing (decision 33; tried on the played box only).
+2026-12-01, for 0.6.0 (not released): the end of a call as an event, and the action answering when dialed (step 10).
+Scenarios: [line.feature](line.feature).
 
 ## Goal
 
@@ -38,7 +39,7 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 | 9 | 2026-12-01 | When a call out gives up | After 30 s without being answered. While it rings the box sends nothing more that would end it (the callee's network may ring for minutes), so a time is the only end here: the protocol's own `CANCEL` after 30 s, a safety net, not a coordination |
 | 10 | 2026-12-01 | Busy | As not answered: a refusal by the box or the callee (`486`, `603`, any other final answer that is not `200`) ends the call out the same way as the 30 s, with the same result |
 | 11 | 2026-12-01 | A mailbox answers | Not recognized by the integration: a mailbox takes the call with `200 OK` like a person, and nothing in SIP tells them apart. The line listens first after being answered (see Calling out), so the conversation agent hears in the first turn whether a person or a mailbox speaks, and decides what to say. **Replaced** by decision 27 (2026-12-01) |
-| 12 | 2026-12-01 | When `mira_fritz.call` answers | When the call is answered (`answered`) or has failed (`not_reached`, `line_busy`), not at its end: the conversation then runs on in the background. Mira learns at once whether she got through |
+| 12 | 2026-12-01 | When `mira_fritz.call` answers | When the call is answered (`answered`) or has failed (`not_reached`, `line_busy`), not at its end: the conversation then runs on in the background. Mira learns at once whether she got through. **Replaced** by decision 39 (2026-12-01) |
 | 13 | 2026-12-01 | The callee says nothing after answering | The line hangs up: when the first turn ends without speech (the pipeline's voice detection gives up, an error event of the pipeline), it sends `BYE`, and nothing is said. **Replaced** by decision 29 (2026-12-01) |
 | 14 | 2026-12-01 | What `message` is | The reason for the call, for the conversation agent, not a text to read out: it gets it as the extra system prompt of the first turn and words the greeting and the message itself, or what to leave on a mailbox. **Replaced** by decision 28 (2026-12-01) |
 | 15 | 2026-12-01 | Hanging up by voice | None, no tool for it: whoever wants to end a phone call hangs up, nobody asks to be hung up on. The person on the phone hangs up (decision 5); the line hangs up only by fixed rules with a signal: a call out without a conversation when its answer has been sent, and a callee who says nothing after answering (decision 13). A call left open with nobody on it is an error path (step 9) |
@@ -60,6 +61,12 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 | 31 | 2026-12-01 | The call is held | The line stops listening while it is held, and starts a turn when it is taken back. A FRITZ!Fon holding the call (seen 2026-12-01) sends a re-`INVITE` with `a=sendonly` and plays the box's announcement ("Ihre Verbindung wird gehalten") into the call, which the conversation agent answered turn after turn, and the caller's first words after taking it back went into a turn begun on hold; taking it back is a re-`INVITE` with `a=sendrecv`. Held is `sendonly`, `inactive` or the address `0.0.0.0`; then the turn being heard ends without an answer (its pipeline stopped), an answer being spoken is finished, and the next turn, with the tone, starts with the re-`INVITE` that takes it back. Holding on a mobile is the mobile network's and never reaches the line |
 | 32 | 2026-12-01 | What the caller hears when taking a held call back | A sentence, as the greeting: "Da bist du ja wieder." ("There you are again."), in the pipeline's language, then the line listens. Tried with the tone alone (2026-12-01), the caller was unsure whether the line listened at all: a phone has no light to show it. The sentence is made while the call is held, with the pipeline's TTS as Home Assistant makes an announcement's, so it is there at once; it is not in the conversation agent's chat log, as it is no answer. Where it cannot be made (Home Assistant's error), the tone, as for the greeting |
 | 33 | 2026-12-01 | The line stops (unloaded, or Home Assistant stopping) | It ends what it holds while it can still send: a call out ringing gets `CANCEL` (decision 25), a call on the line `BYE`, a call ringing in `503 Service Unavailable`; then it closes. It stops on Home Assistant's stop event too, as Home Assistant unloads no integration when it stops: tried on a real box (2026-12-01), a restart while a call out rang sent nothing, and the callee's phone rang on until the mailbox took it |
+| 34 | 2026-12-01 | Mira must know when a call is over (request of the Mira service, `docs/requests/call-ended.md`: urgent calls go to one person after the other) | The end of every call that was answered or taken is an event `call_ended` of an event entity of the line's device, exactly once per call, whatever ends it; and the response of `mira_fritz.call` names the call and its conversation. Signals, not a fixed wait on Mira's side |
+| 35 | 2026-12-01 | What names a call | A `call_id` of its own, random, new for every call (32 hex digits), not SIP's `Call-ID`, which holds the line's address and would put it in the logbook |
+| 36 | 2026-12-01 | A call out not reached, the line busy | No event: the action's result already says it ended (`not_reached`, `line_busy`); no ids in the response then, the fields are absent. **Replaced** by decision 39 (2026-12-01) |
+| 37 | 2026-12-01 | Which entity, and how Mira finds it | An event entity "Calls" (German "Anrufe") at the device "Phone for Assist", unique id `<entry_id>_line-calls`; Mira finds it in the entity registry by platform `mira_fritz` and that unique id, not by its entity id, which Home Assistant makes from the names and the user may change (default in an English Home Assistant: `event.phone_for_assist_calls`) |
+| 38 | 2026-12-01 | The end when the line stops | The line stops before the entity is removed (on unloading) and on Home Assistant's stop event (decision 33), and the event is fired then, before the line closes: Home Assistant records it; whether a client on the websocket still gets it depends on its connection, which may be gone while Home Assistant stops |
+| 39 | 2026-12-01 | When `mira_fritz.call` answers (the maintainer, on the request; replaces decisions 12 and 36) | As soon as the call is dialed, about a second after the action is called (the message is made first): `{"result": "dialing", "call_id", "conversation_id"}`. Waiting until the callee answers or the call fails could take up to 30 s, so long Mira's tool call would hang; with the `call_id` and the event that is no longer needed. Every call dialed ends with exactly one `call_ended`, a call not reached too (reason `not_reached`, `seconds` 0); Mira waits for that one signal whatever happens. `line_busy` and the action's errors (a number not in the phone book, an assistant that cannot start a conversation) still come in the response at once, and nothing is dialed then. This differs from the request (which asked for the response when answered): the Mira service follows this spec |
 
 ## Setting up (step 1)
 
@@ -106,20 +113,54 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 - **Dialing**: `INVITE` to the box (`sip:<number>@<box>`), with an SDP offer of PCMA and PCMU; the box's digest
   challenge (`401` or `407`) is answered as for `REGISTER`. `180` or `183`: it rings. `200 OK`: answered; the line
   sends `ACK` and starts RTP with the codec of the answer. Any other final answer, or 30 s without `200 OK` (then
-  `CANCEL`): `not_reached` (decisions 9 and 10).
+  `CANCEL`): not reached, `call_ended` with `not_reached` (decisions 9, 10 and 39).
 - **Answered**: the line says the message 1.5 s after the `200 OK` (decision 30), then listens (decision 27). That first turn goes into the
   satellite's pipeline in the conversation the message started, so the conversation agent answers to what it heard,
   and says the message again when it hears a mailbox. With `conversation` false the line hangs up (`BYE`) when that
   answer has been sent; with true it listens on until the other side hangs up (decision 5). A mailbox ends the call
   itself when its recording time is up. Says the callee nothing after the message, the line hangs up (decision 29).
-- **The response**, as soon as the call is answered or has failed (decision 12): `result`: `answered`,
-  `not_reached` or `line_busy`. The conversation runs on in the background. No number in the response, and none in
-  the log above debug level.
+- **The response**, as soon as the call is dialed (decision 39): `result` `dialing` with `call_id` and
+  `conversation_id`, or `line_busy`; how the call ends (answered and over, or `not_reached`) comes as `call_ended`
+  (The end of a call). No number in the response or the event, and none in the log above debug level.
 - **In the box**: the IP phone needs an outgoing number (Telefonie → Telefoniegeräte → the IP phone → "Ausgehende
   Anrufe"); without one the box refuses the `INVITE`, which ends as `not_reached` with a warning in the log naming
   the box's answer.
 - **Mira's side** (mira-app, checked against her phone spec `docs/spec/phone.md` before building): a tool or a way
   of delivery "call", for "ruf Stefan an und sag ihm …" and for urgent notifications; it reads the response.
+
+## The end of a call (step 10)
+
+For the Mira service (`docs/requests/call-ended.md`); decisions 34 to 39. **Differs from the request** in one point
+(decision 39): the action answers as soon as the call is dialed, not when it is answered, and a call not reached ends
+with a `call_ended` too. Mira does not use `mira_fritz.call` yet, so the changed result breaks nothing.
+
+- **The response of `mira_fritz.call`** (decisions 34, 39): as soon as the call is dialed,
+  `{"result": "dialing", "call_id": "<32 hex digits>", "conversation_id": "<id>"}`. `conversation_id` is the
+  conversation Home Assistant's start of a conversation made for the call's message (decision 27); every later turn
+  of the call goes to the conversation agent with it. With the line in use `{"result": "line_busy"}` only, nothing
+  dialed and no event. Its errors as before (decisions 8, 27).
+- **The event**: event type `call_ended` of the event entity "Calls" at the device "Phone for Assist" (unique id
+  `<entry_id>_line-calls`, platform `mira_fritz`; decision 37). Fired exactly once for every call dialed (a call
+  out, reached or not) and every call taken (a call in), never for a call in refused or cancelled while it rang.
+- **Its data**: `call_id` (as in the response; for a call in the event is the only place it appears), `direction`
+  (`out`, `in`), `reason`, `seconds` (whole seconds from answered or taken to the end; 0 for `not_reached`). No number
+  and no name: they would end up in the logbook and the history.
+- **The reasons**:
+
+  | `reason` | When | Direction |
+  |---|---|---|
+  | `not_reached` | the call out was refused, busy, not answered within 30 s, or the line stopped while it rang | out |
+  | `hung_up` | the other side hung up (`BYE` received) | out, in |
+  | `silence` | the line hung up as nothing was said after the message (decision 29) | out |
+  | `done` | the line hung up after its answer, `conversation` false | out |
+  | `failed` | the conversation failed (decision 20), no `ACK` came (decision 19), or dialing failed | out, in |
+  | `stopped` | the line stopped: unloaded, or Home Assistant stopping (decisions 33, 38) | out, in |
+
+- **Order**: dialing starts in the same step of the event loop in which the action answers (the line is busy from
+  then on), and its first answer from the box comes later: the end of a call comes after its response.
+- **In the code**: every end of an answered or taken call goes through `Call.end()`; the reason is set where the end
+  is decided (the `BYE` handler, `hang_up(call, reason)`, `stop()`), and the line's `on_ended` hook gives the data to
+  the entity. A call out not reached (or failing while dialed) is told by the satellite, which knows its `call_id`.
 
 ## Error paths (step 4)
 
@@ -185,6 +226,9 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 | Unloading while dialing (step 8) | the entry is reloaded | `stop()` | the integration | no |
 | Home Assistant stops (step 8) | a restart, an update | `homeassistant_stop` | Home Assistant's event | no |
 | Conversation fails (step 4) | the pipeline or the line fails | an error raised in a turn | the error | no |
+| A call ends (step 10) | any end of an answered or taken call | `Call.end()` with its reason | the line's `on_ended` | no |
+| A call out hung up by the callee (step 10) | the callee's red button | `BYE`, then `call_ended` with `hung_up` | SIP request | no |
+| A call out ends in silence (step 10) | the callee says nothing after the message | our `BYE`, then `call_ended` with `silence` | the first turn's end | no |
 
 ## Steps
 
@@ -208,6 +252,9 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
    tests for each).
 9. **Error paths of the conversation**: a call left open with nobody on it, a pipeline that fails at once, a TTS at
    another sample rate, an announcement or a media player asked of the line; each with its trace.
+10. **The end of a call** (for the Mira service): the action answers when dialed and names the call and its
+    conversation, and the end of every call dialed or taken is an event `call_ended` with its reason (The end of a
+    call; built, tests for the response, each reason, once per call, no number; not tried on a real box yet).
 
 ## Open
 

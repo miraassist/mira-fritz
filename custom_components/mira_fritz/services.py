@@ -142,8 +142,7 @@ def async_register_services(hass: HomeAssistant) -> None:
         name = next((x.name for x in contacts for n in x.numbers if wanted and normalize(n["number"]) == wanted), None)
         if name is None:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="not_in_phonebook")
-        result = await c.satellite.async_call_out(number, name, call.data["message"], call.data["conversation"])
-        return {"result": result}
+        return await c.satellite.async_call_out(number, name, call.data["message"], call.data["conversation"])
 
     for name, handler, schema, response in (
         ("get_messages", get_messages, {**_ENTRY, vol.Optional("new_only", default=False): cv.boolean}, SupportsResponse.ONLY),

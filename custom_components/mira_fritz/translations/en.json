@@ -56,6 +56,16 @@
       }
     },
     "event": {
+      "line_calls": {
+        "name": "Calls",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "call_ended": "Call ended"
+            }
+          }
+        }
+      },
       "calls": {
         "name": "Calls",
         "state_attributes": {
@@ -170,7 +180,7 @@
     },
     "call": {
       "name": "Call",
-      "description": "Calls someone of the chosen phone books through the phone for Assist. The answer comes when they pick up or when the call fails.",
+      "description": "Calls someone of the chosen phone books through the phone for Assist. The answer comes as soon as it is dialed; how the call ends comes as the event \"Call ended\" of the phone for Assist.",
       "fields": {
         "config_entry_id": {
           "name": "FRITZ!Box",
