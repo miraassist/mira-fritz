@@ -152,3 +152,35 @@ Feature: Calling Assist (docs/spec/line.md)
     When a turn raises an error
     Then the line sends BYE and is free again
 
+  @step8
+  Scenario: LN-28 A second call while one rings is busy
+    Given a call that rings
+    When the box sends another INVITE
+    Then the line answers it 486 Busy Here
+
+  @step8
+  Scenario: LN-29 A call cancelled while it rings is not taken
+    Given a call that rings while its greeting is made
+    When the box sends CANCEL
+    Then the line answers the CANCEL 200 and the INVITE 487 Request Terminated
+    And the greeting is stopped and the line is free again
+
+  @step8
+  Scenario: LN-30 A re-INVITE moves the call's audio
+    Given a call on the line
+    When the box sends a re-INVITE offering PCMU at another port
+    Then the line answers 200 OK with PCMU and sends its audio there
+    And an offer with neither PCMA nor PCMU is answered 488 and changes nothing
+
+  @step8
+  Scenario: LN-31 A call out's 200 OK again is acknowledged again
+    Given a call out that was answered
+    When the box sends its 200 OK again
+    Then the line sends ACK again
+
+  @step8
+  Scenario: LN-32 Unloading while dialing cancels the call out
+    Given a call out that rings
+    When the line is stopped
+    Then it sends CANCEL and the call out is not reached
+

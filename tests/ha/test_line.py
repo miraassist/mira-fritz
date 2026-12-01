@@ -1,4 +1,4 @@
-"""The phone line (docs/spec/line.md, steps 1 to 4 and 6): a FRITZ!Box played
+"""The phone line (docs/spec/line.md, steps 1 to 4, 6 and 8): a FRITZ!Box played
 over UDP on localhost registers the line, calls it from inside or outside,
 hears it ring and greet, speaks into it and hangs up; is called by it; and
 loses packets, goes away, refuses the line, or fails it."""
@@ -670,6 +670,112 @@ async def test_LN27_a_conversation_that_fails_hangs_up(hass, box, entry, fritz, 
     assert bye.first.startswith("BYE sip:**610@")  # to the caller's Contact, or its From
     await asyncio.wait_for(_until(lambda: not line.busy), WAIT)
     await _unload(hass, entry)
+
+
+async def _ringing_line(box: FakeBox, media: FakeMedia):
+    """A line whose call rings until the test lets the greeting be ready."""
+    line = await line_at(box)
+    ready, rang = asyncio.Event(), asyncio.Event()
+    stopped: list[bool] = []
+
+    async def on_ring(call):
+        rang.set()
+        try:
+            await ready.wait()
+        except asyncio.CancelledError:
+            stopped.append(True)
+            raise
+
+    line.on_ring = on_ring
+    box.request("INVITE", line, body=offer(media.transport.get_extra_info("sockname")[1]))
+    assert (await box.reply()).status == 180
+    await asyncio.wait_for(rang.wait(), WAIT)
+    return line, ready, stopped
+
+
+async def test_LN28_a_second_call_while_one_rings_is_busy(fritz):
+    box, media = fritz
+    line, ready, _ = await _ringing_line(box, media)
+    box.request("INVITE", line, call_id="call-2", body=offer(media.transport.get_extra_info("sockname")[1]))
+    busy = await box.reply()
+    assert (busy.status, busy.get("call-id")) == (486, "call-2")
+    ready.set()
+    assert (await box.final()).status == 200
+    line.stop()
+
+
+async def test_LN29_a_call_cancelled_while_it_rings_is_not_taken(fritz):
+    box, media = fritz
+    line, _, stopped = await _ringing_line(box, media)
+    box.request("CANCEL", line)
+    answers = {(await box.reply()).first for _ in range(2)}
+    assert answers == {"SIP/2.0 200 OK", "SIP/2.0 487 Request Terminated"}
+    await asyncio.wait_for(_until(lambda: not line.busy), WAIT)
+    assert stopped == [True]  # the greeting was stopped
+    line.stop()
+
+
+async def test_LN30_a_reinvite_moves_the_calls_audio(fritz):
+    box, media = fritz
+    line = await line_at(box)
+    taken: asyncio.Queue = asyncio.Queue()
+    line.on_call = taken.put_nowait
+    ok = await take_call(box, media, line)
+    call = await asyncio.wait_for(taken.get(), WAIT)
+    loop = asyncio.get_running_loop()
+    _, moved = await loop.create_datagram_endpoint(FakeMedia, local_addr=(LOCAL, 0))
+    port = moved.transport.get_extra_info("sockname")[1]
+    to = ok.get("to")  # with the line's tag: a re-INVITE in the call
+
+    def reinvite(body):
+        head = [
+            ("via", f"SIP/2.0/UDP {LOCAL}:{box.transport.get_extra_info('sockname')[1]};branch=z9hG4bKre"),
+            ("from", "<sip:**610@fritz.box>;tag=caller"),
+            ("to", to),
+            ("call-id", "call-1"),
+            ("cseq", "2 INVITE"),
+            ("content-type", "application/sdp"),
+        ]
+        box.transport.sendto(Message(f"INVITE sip:{USER}@{LOCAL}:{line.port} SIP/2.0", head, body).encode(), (LOCAL, line.port))
+
+    reinvite(f"v=0\r\nc=IN IP4 {LOCAL}\r\nm=audio {port} RTP/AVP 0\r\n")
+    ok = await box.final()
+    assert ok.status == 200 and re.search(r"m=audio \d+ RTP/AVP 0\r\n", ok.body)
+    await call.rtp.play(b"\x00\x10" * 320)  # 20 ms
+    packet = await asyncio.wait_for(moved.packets.get(), WAIT)
+    assert packet[1] & 0x7F == g711.PCMU
+    reinvite(f"v=0\r\nc=IN IP4 {LOCAL}\r\nm=audio {port} RTP/AVP 18\r\n")  # G.729 only
+    assert (await box.final()).status == 488
+    assert call.rtp.codec == g711.PCMU and line._call is call
+    moved.transport.close()
+    line.stop()
+
+
+async def test_LN31_a_call_outs_200_ok_again_is_acknowledged_again(fritz):
+    box, media = fritz
+    line = await line_at(box)
+    task = asyncio.get_running_loop().create_task(line.dial("01711234567", "Stefan"))
+    invite, addr = await box.request_of("INVITE")
+    answer = offer(media.transport.get_extra_info("sockname")[1])
+    box.respond(invite, addr, "200 OK", answer, [("contact", f"<sip:callee@{LOCAL}:5060>")])
+    await box.request_of("ACK")
+    assert await asyncio.wait_for(task, WAIT) is not None
+    box.respond(invite, addr, "200 OK", answer, [("contact", f"<sip:callee@{LOCAL}:5060>")])
+    ack, _ = await box.request_of("ACK")
+    assert ack.get("cseq") == invite.get("cseq").replace("INVITE", "ACK")
+    line.stop()
+
+
+async def test_LN32_unloading_while_dialing_cancels_the_call_out(fritz):
+    box, _ = fritz
+    line = await line_at(box)
+    task = asyncio.get_running_loop().create_task(line.dial("01711234567", "Stefan"))
+    invite, addr = await box.request_of("INVITE")
+    box.respond(invite, addr, "180 Ringing")
+    line.stop()
+    cancel, _ = await box.request_of("CANCEL")
+    assert cancel.get("call-id") == invite.get("call-id")
+    assert await asyncio.wait_for(task, WAIT) is None
 
 
 async def _until(condition) -> None:

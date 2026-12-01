@@ -330,6 +330,8 @@ class SipLine(asyncio.DatagramProtocol):
         self._reg_task: asyncio.Task | None = None
         self._reg_answered = asyncio.Event()
         self._answering: set[asyncio.Task] = set()  # calls being taken
+        self._ringing: dict[str, tuple[Message, tuple, asyncio.Task]] = {}  # their INVITE, until answered
+        self._stop_dialing: Callable[[], None] | None = None
         self._call: Call | None = None
         self._pending: dict[str, Call] = {}  # answered, waiting for the ACK
         self._tags: dict[str, str] = {}
@@ -358,6 +360,8 @@ class SipLine(asyncio.DatagramProtocol):
             self._reg_task.cancel()
         for task in self._answering:
             task.cancel()
+        if self._stop_dialing:
+            self._stop_dialing()  # CANCEL while the line can still send it (line.md, decision 25)
         if self._call:
             self._call.end()
         if self.transport:
@@ -445,10 +449,10 @@ class SipLine(asyncio.DatagramProtocol):
             elif handler := self._responses.get(msg.get("call-id")):
                 handler(msg)
             return
-        handler = {"INVITE": self._invite, "ACK": self._ack, "BYE": self._bye}.get(msg.method)
+        handler = {"INVITE": self._invite, "ACK": self._ack, "BYE": self._bye, "CANCEL": self._cancel}.get(msg.method)
         if handler:
             handler(msg, addr)
-        elif msg.method in ("OPTIONS", "CANCEL", "NOTIFY"):
+        elif msg.method in ("OPTIONS", "NOTIFY"):
             self._reply(msg, addr, "200 OK")
 
     def _invite(self, msg: Message, addr) -> None:
@@ -458,9 +462,14 @@ class SipLine(asyncio.DatagramProtocol):
             "INVITE identity: %s",
             {n: v for n, v in msg.headers if n in ("from", "p-asserted-identity", "remote-party-id", "privacy")},
         )
-        if call_id in self._pending or (self._call and self._call.call_id == call_id):
-            return  # a retransmission or a re-INVITE: the green path keeps the call as it is
-        if self._call or self._dialing:
+        if self._call and self._call.call_id == call_id:
+            if "tag=" in msg.get("to"):
+                self._reinvite(self._call, msg, addr)
+            return
+        if call_id in self._pending:
+            return  # the INVITE again: it is being answered
+        if self.busy:
+            # One call at a time, from the first INVITE on (line.md, decision 21).
             self._reply(msg, addr, "486 Busy Here")
             return
         if not may_call(caller(msg), self.allowed):
@@ -475,6 +484,33 @@ class SipLine(asyncio.DatagramProtocol):
         task = asyncio.get_running_loop().create_task(self._answer(msg, addr, offer))
         self._answering.add(task)
         task.add_done_callback(self._answering.discard)
+
+    def _reinvite(self, call: Call, msg: Message, addr) -> None:
+        """A re-INVITE in a call (line.md, decision 23): answered with the
+        line's SDP; an offer of PCMA or PCMU moves the call's audio."""
+        port = call.rtp.transport.get_extra_info("sockname")[1] if call.rtp.transport else 0
+        if msg.body.strip():
+            offer = parse_offer(msg.body)
+            if offer is None:
+                _LOGGER.info("a re-INVITE offered neither PCMA nor PCMU; the call goes on as it was")
+                self._reply(msg, addr, "488 Not Acceptable Here")
+                return
+            call.rtp.codec = offer.codec
+            if offer.host != "0.0.0.0":  # on hold: where the audio went stays
+                call.rtp.remote = (offer.host, offer.port)
+        self._reply(msg, addr, "200 OK", answer_sdp(self.local_ip, port, call.rtp.codec))
+
+    def _cancel(self, msg: Message, addr) -> None:
+        """The caller hung up while it rang (line.md, decision 22): the call
+        being taken is stopped, its INVITE answered 487."""
+        self._reply(msg, addr, "200 OK")
+        ringing = self._ringing.pop(msg.get("call-id"), None)
+        if ringing is None:
+            return  # already answered (or unknown): a CANCEL changes nothing then
+        invite, invite_addr, task = ringing
+        task.cancel()
+        _LOGGER.info("the caller hung up while it rang")
+        self._reply(invite, invite_addr, "487 Request Terminated")
 
     async def _answer(self, msg: Message, addr, offer: Offer) -> None:
         loop = asyncio.get_running_loop()
@@ -491,14 +527,19 @@ class SipLine(asyncio.DatagramProtocol):
         try:
             # It rings until the greeting is ready (line.md, Ringing and greeting): that is the signal to take it.
             self._reply(msg, addr, "180 Ringing")
+            self._ringing[call_id] = (msg, addr, asyncio.current_task())
             try:
                 await self.on_ring(call)
+            except asyncio.CancelledError:
+                raise
             except Exception:
                 # line.md, decision 20: a call without speech would be useless.
                 _LOGGER.exception("making the greeting failed; the call is refused")
                 self._reply(msg, addr, "503 Service Unavailable")
                 self._forget(call)
                 return
+            if self._ringing.pop(call_id, None) is None:
+                return  # cancelled meanwhile
             sdp = answer_sdp(self.local_ip, port, offer.codec)
             if not await _repeat(lambda: self._reply(msg, addr, "200 OK", sdp), call.acked):
                 # line.md, decision 19.
@@ -515,6 +556,7 @@ class SipLine(asyncio.DatagramProtocol):
     def _forget(self, call: Call) -> None:
         """A call that was not taken: its place on the line and its audio port freed."""
         self._pending.pop(call.call_id, None)
+        self._ringing.pop(call.call_id, None)
         call.rtp.close()
 
     def _ack(self, msg: Message, addr) -> None:
@@ -564,12 +606,26 @@ class SipLine(asyncio.DatagramProtocol):
             # A final answer other than 200 is acknowledged in the INVITE's own transaction.
             self._request("ACK", uri, call_id, local, msg.get("to"), int(msg.get("cseq").split()[0]), state["branch"])
 
+        def cancel() -> None:
+            state["cancelled"] = True
+            self._request("CANCEL", uri, call_id, local, f"<{uri}>", state["cseq"], state["branch"])
+            self._responses[call_id] = lambda msg: self._after_cancel(msg, uri, call_id, local, state)
+
+        def stopped() -> None:
+            cancel()
+            responses.put_nowait(None)
+
+        self._stop_dialing = stopped
         invite()
         authorized = False
         try:
             async with asyncio.timeout(RING_TIMEOUT):
                 while True:
                     msg = await responses.get()
+                    if msg is None:
+                        _LOGGER.info("a call out was cancelled: the line stopped")
+                        rtp.close()
+                        return None
                     if not msg.get("cseq").endswith("INVITE") or int(msg.get("cseq").split()[0]) != state["cseq"]:
                         continue
                     if msg.status < 200:
@@ -598,19 +654,25 @@ class SipLine(asyncio.DatagramProtocol):
                     call = Call(call_id, rtp, name, dialog)
                     self._call = call
                     call.on_end.append(self._ended)
-                    # Only the box's BYE, and the answers to ours, are this call's from now on.
-                    self._responses[call_id] = lambda _msg: None
+                    # From now on only a 200 OK again (our ACK lost: ACK again, line.md, decision 24),
+                    # the box's BYE, and the answers to ours.
+                    invite_cseq = f"{dialog.cseq} INVITE"
+
+                    def again(msg: Message, d: Dialog = dialog, cseq: str = invite_cseq) -> None:
+                        if msg.status == 200 and msg.get("cseq") == cseq:
+                            self._request("ACK", d.target, call_id, d.local, d.remote, int(cseq.split()[0]), f"z9hG4bK{_token()}")
+
+                    self._responses[call_id] = again
                     _LOGGER.info("call out answered (%s)", "PCMA" if answer.codec == g711.PCMA else "PCMU")
                     return call
         except TimeoutError:
-            state["cancelled"] = True
             _LOGGER.info("a call out was not answered within %d s; cancelled", RING_TIMEOUT)
-            self._request("CANCEL", uri, call_id, local, f"<{uri}>", state["cseq"], state["branch"])
-            self._responses[call_id] = lambda msg: self._after_cancel(msg, uri, call_id, local, state)
+            cancel()
             rtp.close()
             return None
         finally:
             self._dialing = False
+            self._stop_dialing = None
         self._responses.pop(call_id, None)
         rtp.close()
         return None

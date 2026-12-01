@@ -6,8 +6,8 @@ Status 2026-12-01: released in 0.3.0 as a proof of concept: the green path only 
 and renewed, a call from inside the house taken with PCMA, three turns with the conversation agent, ended by the
 caller; then steps 2 and 3: a call from outside with an allowed number greeted by its name, one from inside greeted
 without, a withheld number refused. 2026-12-01: calling out (step 6) released in 0.4.0, tested against the played
-box only, not tried on a real one yet. The error paths that left the line dead (step 4) built on `main`, not
-released, tested against the played box. Scenarios: [line.feature](line.feature).
+box only, not tried on a real one yet. The error paths that left the line dead (step 4) and those of the protocol
+(step 8) built on `main`, not released, tested against the played box. Scenarios: [line.feature](line.feature).
 
 ## Goal
 
@@ -36,12 +36,17 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 | 12 | 2026-12-01 | When `mira_fritz.call` answers | When the call is answered (`answered`) or has failed (`not_reached`, `line_busy`), not at its end: the conversation then runs on in the background. Mira learns at once whether she got through |
 | 13 | 2026-12-01 | The callee says nothing after answering | The line hangs up: when the first turn ends without speech (the pipeline's voice detection gives up, an error event of the pipeline), it sends `BYE`, and nothing is said |
 | 14 | 2026-12-01 | What `message` is | The reason for the call, for the conversation agent, not a text to read out: it gets it as the extra system prompt of the first turn and words the greeting and the message itself, or what to leave on a mailbox |
-| 15 | 2026-12-01 | Hanging up by voice | None, no tool for it: whoever wants to end a phone call hangs up, nobody asks to be hung up on. The person on the phone hangs up (decision 5); the line hangs up only by fixed rules with a signal: a call out without a conversation when its answer has been sent, and a callee who says nothing after answering (decision 13). A call left open with nobody on it is an error path (step 8) |
+| 15 | 2026-12-01 | Hanging up by voice | None, no tool for it: whoever wants to end a phone call hangs up, nobody asks to be hung up on. The person on the phone hangs up (decision 5); the line hangs up only by fixed rules with a signal: a call out without a conversation when its answer has been sent, and a callee who says nothing after answering (decision 13). A call left open with nobody on it is an error path (step 9) |
 | 16 | 2026-12-01 | Lost packets of the line's own SIP | Sent again as SIP over UDP wants (RFC 3261): a `REGISTER` after T1 = 0.5 s, then twice as long, at most T2 = 4 s apart, until it is answered (Timer E), and a taken call's `200 OK` the same way until the `ACK` comes (Timer G). These are the protocol's timers, as the refresh and the media clock: no coordination of our own |
 | 17 | 2026-12-01 | The box does not answer the registration | After 64·T1 = 32 s without an answer (Timer F) the line counts as not registered, with a warning in the log, and registers again when the box shows it is back: the call monitor connects again, or a read of the box succeeds. No asking of its own |
 | 18 | 2026-12-01 | The box refuses the registration | A repair in Home Assistant (German and English) that names the IP phone's user name and password; its fix asks for both and saves them in the options, which reloads the line. It goes when the line is registered. No new attempt with the same user and password |
 | 19 | 2026-12-01 | No `ACK` for a call taken | After 64·T1 = 32 s (Timer H) the line gives the call up: `BYE`, its audio port closed, an error in the log. The line is free again |
 | 20 | 2026-12-01 | An unexpected error while a call is taken or held | Making the greeting fails (any error but Home Assistant refusing to start a conversation): the call is refused with `503 Service Unavailable`, as a call without speech would be useless. The conversation fails (an error raised by the pipeline or the line): the line hangs up (`BYE`). Each with the error and its trace in the log; whatever fails, the call's audio port and its place on the line are freed, so the line never stays busy |
+| 21 | 2026-12-01 | A second call while one rings | Busy (`486`), as while a call is on the line: one call at a time counts from the first `INVITE` on |
+| 22 | 2026-12-01 | The caller hangs up while it rings (`CANCEL`) | As the protocol wants: `200` to the `CANCEL`, `487 Request Terminated` to the `INVITE`; the greeting is stopped, the call is not taken, its place and port are freed. Once the `200 OK` is out, a `CANCEL` changes nothing (the call is then ended by `BYE`) |
+| 23 | 2026-12-01 | A re-`INVITE` in a call (the box changes where the audio goes or its codec, as when holding) | `200 OK` with the line's SDP; an offer with PCMA or PCMU sets the call's address, port and codec (an address `0.0.0.0`, on hold, keeps the old one); an offer with neither: `488`, and the call goes on as it was. Holding itself is not handled further: no audio comes, so nothing is heard |
+| 24 | 2026-12-01 | A call out's `200 OK` comes again (the line's `ACK` was lost) | The `ACK` is sent again, for every `200 OK` of that `INVITE` |
+| 25 | 2026-12-01 | Unloading while dialing | `CANCEL` at once, and the call out ends as `not_reached`; the callee's phone stops ringing |
 
 ## Setting up (step 1)
 
@@ -117,6 +122,16 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 - **Conversation fails** (decision 20) → `BYE`, the error with its trace. For this the line can hang up a call it
   took, too: it keeps the dialog of each call (our `To` with its tag, their `From`, their `Contact`).
 
+## More error paths (step 8)
+
+- **Busy while it rings** (decision 21): the line is busy from the first `INVITE` (ringing, taken, or dialing).
+- **`CANCEL` while it rings** (decision 22): the call being taken is stopped (its greeting with it), `487` answers the
+  `INVITE`, `200` the `CANCEL`; the box's `ACK` to the `487` needs nothing.
+- **Re-`INVITE`** (decision 23): an `INVITE` with our tag in its `To` in a call on the line; answered at once.
+- **Lost `ACK` of a call out** (decision 24): a `200 OK` to the call out's `INVITE` after it was answered → `ACK` again.
+- **Unloading while dialing** (decision 25): `stop()` sends the `CANCEL` before the line closes; `dial` then answers
+  None.
+
 ## State table
 
 | Transition | Trigger | Signal | How the integration learns of it | Checked on a real box |
@@ -140,6 +155,11 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 | Registration refused (step 4) | wrong user or password | a final answer other than `200` after the digest | SIP response | no |
 | No `ACK` (step 4) | the `ACK` is lost for good | none within 64·T1 | Timer H | no |
 | Greeting fails (step 4) | the TTS or the agent fails | an error raised while it rings | the error | no |
+| Second call (step 8) | someone calls while it rings | `INVITE` | SIP request | no |
+| Hung up while ringing (step 8) | the caller's red button | `CANCEL` | SIP request | no |
+| Re-`INVITE` (step 8) | the box changes the audio | `INVITE` with our tag | SIP request | no |
+| Call out's `200 OK` again (step 8) | the line's `ACK` lost | `200 OK` again | SIP response | no |
+| Unloading while dialing (step 8) | the entry is reloaded | `stop()` | the integration | no |
 | Conversation fails (step 4) | the pipeline or the line fails | an error raised in a turn | the error | no |
 
 ## Steps
@@ -157,9 +177,10 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
    phone book check, the digest, listening first, hanging up after the answer, CANCEL, busy and a line in use).
 7. **A PIN by touch tones**: a caller not on the list (or withheld) may type a PIN, as for the box's answering
    machine, before the line listens.
-8. **More error paths**: a second call while one rings, `CANCEL` while ringing (`487`), a re-`INVITE`, a repeated
-   `200 OK` to a call out, unloading while dialing, a call left open with nobody on it, a pipeline that fails at
-   once, a TTS at another sample rate, an announcement or a media player asked of the line; each with its trace.
+8. **More error paths of the protocol**: a second call while one rings, `CANCEL` while ringing, a re-`INVITE`, a
+   call out's `200 OK` again, unloading while dialing (More error paths; built, tests for each).
+9. **Error paths of the conversation**: a call left open with nobody on it, a pipeline that fails at once, a TTS at
+   another sample rate, an announcement or a media player asked of the line; each with its trace.
 
 ## Open
 
@@ -168,16 +189,14 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 - Barge-in: the caller's audio while Mira speaks is dropped.
 - Mira treats the line as one of her satellites (an `assist_satellite` with a device; checked against mira-app
   2026-11-30). What she sends to a satellite later fails at the line, which supports neither `announce` nor
-  `start_conversation`: a reminder set during a call (step 8, as an error with a trace; with step 6 Mira can call the
+  `start_conversation`: a reminder set during a call (step 9, as an error with a trace; with step 6 Mira can call the
   person instead, with `mira_fritz.call`, as the line offers no announcement), and playing a message from the answering machine during the call, which goes to the satellite's media
-  player, which the line has not (step 8).
+  player, which the line has not (step 9).
 - More than one line (2026-11-30: kept at one for now): a second IP phone on another pipeline would need its own user,
   password and allowed numbers. Home Assistant's way are config subentries, one per line with its own device; a text
   entity at the device is ruled out, as it would put the numbers in a state.
-- A caller who hangs up while it rings (`CANCEL`): the line still takes the call when the greeting is ready, and the
-  box ends it at once. Step 8 answers the `CANCEL` as the protocol wants (`487`).
 - A pipeline that fails at once (no pipeline chosen, a refused one: `validation-error`, seen in a test 2026-11-30)
-  starts the next turn at once: tone, error, tone, until the caller hangs up. Step 8 ends the call with a sentence
+  starts the next turn at once: tone, error, tone, until the caller hangs up. Step 9 ends the call with a sentence
   or a trace instead.
 - The loop is the integration's own (`LineSatellite._converse`): when to listen, and a greeting at the start.
   Whether to listen again after an answer is decided (decision 5).
