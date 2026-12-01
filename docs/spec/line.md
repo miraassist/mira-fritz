@@ -55,6 +55,7 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 | 27 | 2026-12-01 | Who speaks first on a call out | The line, as a caller does: tried on a real box, the callee who answered waited for the caller, and the line, listening first, heard nothing. `message` is said as soon as the call is answered, then the line listens. Its audio is made before dialing by Home Assistant's own start of a conversation, so it is in the conversation agent's chat log, and with it the extra system prompt "You called <name> and said: …". A mailbox plays its greeting over the message: what the line hears then is the greeting's end, and the prompt asks the conversation agent to say the message again, briefly, when it hears a mailbox. An assistant that cannot start a conversation (Home Assistant's built-in agent) fails the action with Home Assistant's error, before anything is dialed; a call that comes in while the message is made is taken, and the call out answers `line_busy` |
 | 28 | 2026-12-01 | What `message` is | The words said when the callee answers, as they are: who calls and why, written by whoever calls the action (Mira, in her own words) |
 | 29 | 2026-12-01 | The callee says nothing after the message | The line hangs up: when the first turn after the message ends without speech (the pipeline's voice detection gives up), it sends `BYE`; the message was said |
+| 30 | 2026-12-01 | When the message starts | 1.5 s after the box's `200 OK`, a time, as no signal exists: said at once, its first words were lost on a mobile (2026-12-01), and the mobile network's audio comes already while it rings (measured: the first packet 22 s, the first sound 15 s before the `200 OK`), so neither marks the moment the callee can hear. Somewhat more than the 1 s a person takes to say "Hallo?", so nothing is missed |
 
 ## Setting up (step 1)
 
@@ -102,7 +103,7 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
   challenge (`401` or `407`) is answered as for `REGISTER`. `180` or `183`: it rings. `200 OK`: answered; the line
   sends `ACK` and starts RTP with the codec of the answer. Any other final answer, or 30 s without `200 OK` (then
   `CANCEL`): `not_reached` (decisions 9 and 10).
-- **Answered**: the line says the message at once, then listens (decision 27). That first turn goes into the
+- **Answered**: the line says the message 1.5 s after the `200 OK` (decision 30), then listens (decision 27). That first turn goes into the
   satellite's pipeline in the conversation the message started, so the conversation agent answers to what it heard,
   and says the message again when it hears a mailbox. With `conversation` false the line hangs up (`BYE`) when that
   answer has been sent; with true it listens on until the other side hangs up (decision 5). A mailbox ends the call
@@ -198,9 +199,6 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 
 ## Open
 
-- The start of a call out's message: said at the box's `200 OK`, its first words were lost on a mobile
-  (2026-12-01), as its audio path opens later. The first packet and the first sound from the other side are logged at
-  debug level, to learn whether one of them is the signal to start on.
 - Holding: a FRITZ!Fon holding the call (2026-12-01) sends a re-`INVITE` and plays the box's announcement ("Ihre
   Verbindung wird gehalten") into the call, and the conversation agent answers it, turn after turn. Whether the line
   stops listening while held depends on how the box marks the hold (the debug line of the re-`INVITE`). Holding on a

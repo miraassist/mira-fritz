@@ -189,7 +189,7 @@ Feature: Calling Assist (docs/spec/line.md)
     When mira_fritz.call is called with a message
     Then the message is made by the satellite's start of a conversation before anything is dialed
     And its extra system prompt names the callee and the message
-    And when the box answers the INVITE with 200 OK, the line sends ACK, says the message and then listens
+    And when the box answers the INVITE with 200 OK, the line sends ACK, says the message 1.5 s later and then listens
 
   @step6
   Scenario: LN-35 Nothing heard after the message hangs up

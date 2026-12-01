@@ -69,6 +69,10 @@ CALL_OUT = (
     "What you hear next is them, or the end of their mailbox's greeting: answer to it. If it is a mailbox, "
     "say the message again, briefly. Promise nothing you cannot do yourself, such as calling back. {end}"
 )
+# The pause between a call out's being answered and its message (line.md, decision 30): no signal
+# tells when the callee can hear; a mobile network sends audio already while it rings.
+ANSWERED_PAUSE = 1.5
+
 CALL_OUT_END = {
     False: "The line hangs up after your answer, so say everything in it.",
     True: "The call goes on until they hang up.",
@@ -192,6 +196,7 @@ class LineSatellite(AssistSatelliteEntity):
         (decision 29) and, without a conversation, after the first answer;
         else turns until they hang up."""
         line = self._entry.runtime_data.line
+        await asyncio.sleep(ANSWERED_PAUSE)
         answered = await self._turn(call, said, "message")
         if not answered:
             _LOGGER.info("nothing heard after the message; hanging up")

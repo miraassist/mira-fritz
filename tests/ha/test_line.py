@@ -454,6 +454,7 @@ def speaks_first(monkeypatch):
         await self.async_start_conversation(SimpleNamespace(tts_token="message"))
 
     monkeypatch.setattr(LineSatellite, "async_internal_start_conversation", start_conversation)
+    monkeypatch.setattr("custom_components.mira_fritz.assist_satellite.ANSWERED_PAUSE", 0)  # 1.5 s in the spec
     return started
 
 
