@@ -7,7 +7,8 @@ who called.
 - Every message playable on any media player, a voice satellite too.
 - Actions to list messages and calls, mark them as heard or seen, delete messages and read the phone book.
 - Call Assist from a phone (proof of concept): the integration registers at the box as an IP phone and answers calls
-  from the house and from allowed numbers with an Assist pipeline ([docs/spec/line.md](docs/spec/line.md)).
+  from the house and from allowed numbers with an Assist pipeline, and calls someone of the phone book with
+  `mira_fritz.call` ([docs/spec/line.md](docs/spec/line.md)).
 
 It is made for [Mira](https://github.com/miraassist/mira), a voice assistant on Home Assistant, and works without
 her.

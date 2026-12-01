@@ -1,9 +1,11 @@
 name: Release
 
 # A tag vX.Y.Z makes the release, with notes from the pull requests and
-# commits since the last one. HACS offers the tag; it installs the
-# integration from the repository (no zip). The tag must name the version of
-# manifest.json, or nothing is released.
+# commits since the last one, and the integration as a zip: HACS installs it
+# from that asset (hacs.json: zip_release), so GitHub counts its downloads, as
+# for Mira. HACS reads hacs.json from the tag it installs, so releases before
+# 0.4.0 still install from the repository's archive. The tag must name the
+# version of manifest.json, or nothing is released.
 on:
   push:
     tags: ["v*"]
@@ -24,6 +26,12 @@ jobs:
             echo "manifest.json says $got, tag says $want" >&2
             exit 1
           fi
+      - run: mkdir dist
+      - name: Integration as a zip for HACS
+        # Only the tracked files, at the zip's root: HACS unpacks it into
+        # custom_components/mira_fritz.
+        run: git archive --format=zip -o dist/mira_fritz.zip "HEAD:custom_components/mira_fritz"
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
         with:
+          files: dist/*
           generate_release_notes: true

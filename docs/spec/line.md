@@ -1,12 +1,12 @@
 # Calling Assist – Spec
 
-Status 2026-11-30: released in 0.3.0 as a proof of concept: the green path only (step 1), who may call
+Status 2026-12-01: released in 0.3.0 as a proof of concept: the green path only (step 1), who may call
 (step 2) and ringing with a greeting (step 3), tested against a FRITZ!Box played over UDP on localhost
 (`tests/ha/test_line.py`). Tried against a real FRITZ!Box on 2026-11-30 ([how to try it](../line-test.md)): registered
 and renewed, a call from inside the house taken with PCMA, three turns with the conversation agent, ended by the
 caller; then steps 2 and 3: a call from outside with an allowed number greeted by its name, one from inside greeted
-without, a withheld number refused. 2026-12-01: calling out (step 6) built on `main`, not released, tested against
-the played box only, not tried on a real one yet. Scenarios: [line.feature](line.feature).
+without, a withheld number refused. 2026-12-01: calling out (step 6) released in 0.4.0, tested against the played
+box only, not tried on a real one yet. Scenarios: [line.feature](line.feature).
 
 ## Goal
 
