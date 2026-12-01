@@ -774,6 +774,19 @@ async def test_LN29_a_call_cancelled_while_it_rings_is_not_taken(fritz):
     line.stop()
 
 
+def _reinvite(box: FakeBox, line: SipLine, to: str, body: str) -> None:
+    """A re-INVITE of the box in call-1: `to` with the line's tag."""
+    head = [
+        ("via", f"SIP/2.0/UDP {LOCAL}:{box.transport.get_extra_info('sockname')[1]};branch=z9hG4bKre"),
+        ("from", "<sip:**610@fritz.box>;tag=caller"),
+        ("to", to),
+        ("call-id", "call-1"),
+        ("cseq", "2 INVITE"),
+        ("content-type", "application/sdp"),
+    ]
+    box.transport.sendto(Message(f"INVITE sip:{USER}@{LOCAL}:{line.port} SIP/2.0", head, body).encode(), (LOCAL, line.port))
+
+
 async def test_LN30_a_reinvite_moves_the_calls_audio(fritz):
     box, media = fritz
     line = await line_at(box)
@@ -787,15 +800,7 @@ async def test_LN30_a_reinvite_moves_the_calls_audio(fritz):
     to = ok.get("to")  # with the line's tag: a re-INVITE in the call
 
     def reinvite(body):
-        head = [
-            ("via", f"SIP/2.0/UDP {LOCAL}:{box.transport.get_extra_info('sockname')[1]};branch=z9hG4bKre"),
-            ("from", "<sip:**610@fritz.box>;tag=caller"),
-            ("to", to),
-            ("call-id", "call-1"),
-            ("cseq", "2 INVITE"),
-            ("content-type", "application/sdp"),
-        ]
-        box.transport.sendto(Message(f"INVITE sip:{USER}@{LOCAL}:{line.port} SIP/2.0", head, body).encode(), (LOCAL, line.port))
+        _reinvite(box, line, to, body)
 
     reinvite(f"v=0\r\nc=IN IP4 {LOCAL}\r\nm=audio {port} RTP/AVP 0\r\n")
     ok = await box.final()
@@ -849,3 +854,37 @@ async def test_LN33_the_time_granted_is_that_of_the_lines_own_binding(fritz):
     # The refresh at half of its own 1800 s, not of the older binding's 7 s.
     assert line._refresh.when() - asyncio.get_running_loop().time() > 800
     line.stop()
+
+
+async def test_LN37_held_the_line_stops_listening_taken_back_it_listens_again(hass, box, entry, fritz, monkeypatch):
+    sip_box, media = fritz
+    turns: list[asyncio.Event] = []
+
+    async def accept(self, audio_stream, **kwargs):
+        turns.append(asyncio.Event())
+        # As Home Assistant's: the pipeline runs as a task, which a hold stops.
+        self._pipeline_task = asyncio.get_running_loop().create_future()
+        try:
+            await self._pipeline_task
+        finally:
+            self._pipeline_task = None
+
+    line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    satellite = entry.runtime_data.satellite
+    ok = await take_call(sip_box, media, line)
+    await asyncio.wait_for(_until(lambda: len(turns) == 1 and satellite._listening), WAIT)
+    port = media.transport.get_extra_info("sockname")[1]
+    _reinvite(sip_box, line, ok.get("to"), f"v=0\r\nc=IN IP4 {LOCAL}\r\nm=audio {port} RTP/AVP 8\r\na=sendonly\r\n")
+    assert (await sip_box.final()).status == 200
+    await asyncio.wait_for(_until(lambda: not satellite._listening), WAIT)
+    assert line._call.held and len(turns) == 1  # the turn ended, none begun while held
+    while not media.packets.empty():
+        media.packets.get_nowait()
+    _reinvite(sip_box, line, ok.get("to"), f"v=0\r\nc=IN IP4 {LOCAL}\r\nm=audio {port} RTP/AVP 8\r\na=sendrecv\r\n")
+    assert (await sip_box.final()).status == 200
+    await asyncio.wait_for(_until(lambda: len(turns) == 2), WAIT)
+    # The tone (0.12 s: 6 packets) before the new turn.
+    tone = [await asyncio.wait_for(media.packets.get(), WAIT) for _ in range(6)]
+    assert all(len(set(p[12:])) > 1 for p in tone)
+    line._call.end()
+    await _unload(hass, entry)

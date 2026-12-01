@@ -118,6 +118,7 @@ class LineSatellite(AssistSatelliteEntity):
         self._speaking = False
         self._greeting: bytes | None = None
         self._answered = False
+        self._listening = False
 
     @property
     def pipeline_entity_id(self) -> str | None:
@@ -183,6 +184,7 @@ class LineSatellite(AssistSatelliteEntity):
             return "not_reached"
         self._call = call
         call.on_end.append(self._hung_up)
+        call.on_hold = lambda held: self._held(call, held)
         self._task = self._entry.async_create_background_task(
             self.hass, self._converse_out(call, said, conversation), "mira_fritz call out"
         )
@@ -198,19 +200,33 @@ class LineSatellite(AssistSatelliteEntity):
         line = self._entry.runtime_data.line
         await asyncio.sleep(ANSWERED_PAUSE)
         answered = await self._turn(call, said, "message")
-        if not answered:
+        if not answered and not call.held:
             _LOGGER.info("nothing heard after the message; hanging up")
-        if not answered or not conversation:
             line.hang_up(call)
             return
-        while not call.ended.is_set():
-            await self._turn(call, TONE)
+        if not conversation:
+            line.hang_up(call)
+            return
+        await self._go_on(call)
 
     @callback
     def _call_taken(self, call: Call) -> None:
         self._call = call
         self._task = self._entry.async_create_background_task(self.hass, self._converse(call), "mira_fritz line")
         call.on_end.append(self._hung_up)
+        call.on_hold = lambda held: self._held(call, held)
+
+    @callback
+    def _held(self, call: Call, held: bool) -> None:
+        """Held, the line stops listening: the turn being heard ends without
+        an answer, one being spoken is finished. Taken back, the next turn
+        starts (line.md, decision 31)."""
+        if held:
+            call.rtp.heard = lambda pcm: None
+            if self._listening and not self._speaking:
+                self._entry.async_create_background_task(
+                    self.hass, self._cancel_running_pipeline(), "mira_fritz hold"
+                )
 
     @callback
     def _hung_up(self) -> None:
@@ -234,9 +250,14 @@ class LineSatellite(AssistSatelliteEntity):
 
     async def _talk(self, call: Call) -> None:
         first, self._greeting = self._greeting, None
+        await self._turn(call, first or TONE, "greeting" if first else "tone")
+        await self._go_on(call)
+
+    async def _go_on(self, call: Call) -> None:
+        """Turn after turn until the call ends, none while it is held."""
         while not call.ended.is_set():
-            await self._turn(call, first or TONE, "greeting" if first else "tone")
-            first = None
+            await call.taken.wait()
+            await self._turn(call, TONE)
 
     async def _turn(self, call: Call, sound: bytes | None, what: str = "tone") -> bool:
         """One turn: the sound (greeting or tone; none to listen at once),
@@ -248,12 +269,23 @@ class LineSatellite(AssistSatelliteEntity):
             # When each sound starts and ends, to see in the log what the caller hears when (line.md, Real time).
             _LOGGER.debug("%s: %.1f s, sending", what, _seconds(sound))
             await call.rtp.play(sound)
+        if call.held:
+            return False  # held while the sound played: a new turn when taken back
         _LOGGER.debug("listening")
         call.rtp.heard = heard.put_nowait
         self._turn_done.clear()
         self._speaking = False
         self._answered = False
-        await self.async_accept_pipeline_from_satellite(audio_stream=_stream(heard))
+        self._listening = True
+        try:
+            await self.async_accept_pipeline_from_satellite(audio_stream=_stream(heard))
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if not call.held or (current is not None and current.cancelling()):
+                raise
+            return False  # held: the pipeline was stopped, the turn ends without an answer
+        finally:
+            self._listening = False
         await self._turn_done.wait()
         call.rtp.heard = lambda pcm: None
         return self._answered

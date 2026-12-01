@@ -271,8 +271,9 @@ class Dialog:
 @dataclass
 class Call:
     """A call: its audio, the other side's name from the box's phone book
-    (empty when it has none, and inside the house), and whether it has ended.
-    A call the line made has its dialog."""
+    (empty when it has none, and inside the house), whether it has ended, and
+    whether it is on the line or held (`taken`, set unless held; `on_hold` is
+    told of each change). A call the line made has its dialog."""
 
     call_id: str
     rtp: Rtp
@@ -281,6 +282,25 @@ class Call:
     acked: asyncio.Event = field(default_factory=asyncio.Event)
     ended: asyncio.Event = field(default_factory=asyncio.Event)
     on_end: list[Callable[[], None]] = field(default_factory=list)
+    taken: asyncio.Event = field(default_factory=asyncio.Event)
+    on_hold: Callable[[bool], None] = lambda _held: None
+
+    def __post_init__(self) -> None:
+        self.taken.set()
+
+    @property
+    def held(self) -> bool:
+        return not self.taken.is_set()
+
+    def hold(self, held: bool) -> None:
+        if held == self.held:
+            return
+        if held:
+            self.taken.clear()
+        else:
+            self.taken.set()
+        _LOGGER.debug("the call is %s", "held" if held else "taken back")
+        self.on_hold(held)
 
     def end(self) -> None:
         if self.ended.is_set():
@@ -497,13 +517,6 @@ class SipLine(asyncio.DatagramProtocol):
         """A re-INVITE in a call (line.md, decision 23): answered with the
         line's SDP; an offer of PCMA or PCMU moves the call's audio."""
         port = call.rtp.transport.get_extra_info("sockname")[1] if call.rtp.transport else 0
-        # How the box holds a call (line.md, Open: holding).
-        direction = re.search(r"a=(sendrecv|sendonly|recvonly|inactive)", msg.body)
-        _LOGGER.debug(
-            "re-INVITE: %s%s",
-            direction[1] if direction else "no direction",
-            ", address 0.0.0.0" if "c=IN IP4 0.0.0.0" in msg.body else "",
-        )
         if msg.body.strip():
             offer = parse_offer(msg.body)
             if offer is None:
@@ -513,6 +526,8 @@ class SipLine(asyncio.DatagramProtocol):
             call.rtp.codec = offer.codec
             if offer.host != "0.0.0.0":  # on hold: where the audio went stays
                 call.rtp.remote = (offer.host, offer.port)
+            # Held: the box only sends (its announcement) or nothing (line.md, decision 31).
+            call.hold(offer.host == "0.0.0.0" or bool(re.search(r"^a=(sendonly|inactive)\s*$", msg.body, re.M)))
         self._reply(msg, addr, "200 OK", answer_sdp(self.local_ip, port, call.rtp.codec))
 
     def _cancel(self, msg: Message, addr) -> None:

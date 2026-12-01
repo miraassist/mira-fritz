@@ -48,7 +48,7 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 | 20 | 2026-12-01 | An unexpected error while a call is taken or held | Making the greeting fails (any error but Home Assistant refusing to start a conversation): the call is refused with `503 Service Unavailable`, as a call without speech would be useless. The conversation fails (an error raised by the pipeline or the line): the line hangs up (`BYE`). Each with the error and its trace in the log; whatever fails, the call's audio port and its place on the line are freed, so the line never stays busy |
 | 21 | 2026-12-01 | A second call while one rings | Busy (`486`), as while a call is on the line: one call at a time counts from the first `INVITE` on |
 | 22 | 2026-12-01 | The caller hangs up while it rings (`CANCEL`) | As the protocol wants: `200` to the `CANCEL`, `487 Request Terminated` to the `INVITE`; the greeting is stopped, the call is not taken, its place and port are freed. Once the `200 OK` is out, a `CANCEL` changes nothing (the call is then ended by `BYE`) |
-| 23 | 2026-12-01 | A re-`INVITE` in a call (the box changes where the audio goes or its codec, as when holding) | `200 OK` with the line's SDP; an offer with PCMA or PCMU sets the call's address, port and codec (an address `0.0.0.0`, on hold, keeps the old one); an offer with neither: `488`, and the call goes on as it was. Holding itself is not handled further: no audio comes, so nothing is heard |
+| 23 | 2026-12-01 | A re-`INVITE` in a call (the box changes where the audio goes or its codec, as when holding) | `200 OK` with the line's SDP; an offer with PCMA or PCMU sets the call's address, port and codec (an address `0.0.0.0`, on hold, keeps the old one); an offer with neither: `488`, and the call goes on as it was. Holding itself: decision 31 |
 | 24 | 2026-12-01 | A call out's `200 OK` comes again (the line's `ACK` was lost) | The `ACK` is sent again, for every `200 OK` of that `INVITE` |
 | 25 | 2026-12-01 | Unloading while dialing | `CANCEL` at once, and the call out ends as `not_reached`; the callee's phone stops ringing |
 | 26 | 2026-12-01 | The time a registration is granted | The box's `200 OK` lists every binding of the IP phone, each in a `Contact` with its `expires` (seen on a real box 2026-12-01: after Home Assistant restarted, the binding of the old process at another port, until it ran out; read as ours, each refresh halved the time down to 0 s and a burst of `REGISTER`s). The line's time is the `expires` of the `Contact` with its own address and port (RFC 3261, 10.2.4); without one the `Expires` header, else the time it asked for |
@@ -56,6 +56,7 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 | 28 | 2026-12-01 | What `message` is | The words said when the callee answers, as they are: who calls and why, written by whoever calls the action (Mira, in her own words) |
 | 29 | 2026-12-01 | The callee says nothing after the message | The line hangs up: when the first turn after the message ends without speech (the pipeline's voice detection gives up), it sends `BYE`; the message was said |
 | 30 | 2026-12-01 | When the message starts | 1.5 s after the box's `200 OK`, a time, as no signal exists: said at once, its first words were lost on a mobile (2026-12-01), and the mobile network's audio comes already while it rings (measured: the first packet 22 s, the first sound 15 s before the `200 OK`), so neither marks the moment the callee can hear. Somewhat more than the 1 s a person takes to say "Hallo?", so nothing is missed |
+| 31 | 2026-12-01 | The call is held | The line stops listening while it is held, and starts a turn when it is taken back. A FRITZ!Fon holding the call (seen 2026-12-01) sends a re-`INVITE` with `a=sendonly` and plays the box's announcement ("Ihre Verbindung wird gehalten") into the call, which the conversation agent answered turn after turn, and the caller's first words after taking it back went into a turn begun on hold; taking it back is a re-`INVITE` with `a=sendrecv`. Held is `sendonly`, `inactive` or the address `0.0.0.0`; then the turn being heard ends without an answer (its pipeline stopped), an answer being spoken is finished, and the next turn, with the tone, starts with the re-`INVITE` that takes it back. Holding on a mobile is the mobile network's and never reaches the line |
 
 ## Setting up (step 1)
 
@@ -137,9 +138,9 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 - **Busy while it rings** (decision 21): the line is busy from the first `INVITE` (ringing, taken, or dialing).
 - **`CANCEL` while it rings** (decision 22): the call being taken is stopped (its greeting with it), `487` answers the
   `INVITE`, `200` the `CANCEL`; the box's `ACK` to the `487` needs nothing.
-- **Re-`INVITE`** (decision 23): an `INVITE` with our tag in its `To` in a call on the line; answered at once. Its
-  direction (`a=sendonly`, `recvonly`, `inactive`, `sendrecv`) and whether its address is `0.0.0.0` are logged at debug
-  level, to learn how the box holds a call (Open).
+- **Re-`INVITE`** (decision 23): an `INVITE` with our tag in its `To` in a call on the line; answered at once.
+- **Held** (decision 31): a re-`INVITE` with `a=sendonly`, `a=inactive` or the address `0.0.0.0` holds the call, any
+  other takes it back; the line stops listening while held, and a new turn starts when it is taken back.
 - **Lost `ACK` of a call out** (decision 24): a `200 OK` to the call out's `INVITE` after it was answered → `ACK` again.
 - **Unloading while dialing** (decision 25): `stop()` sends the `CANCEL` before the line closes; `dial` then answers
   None.
@@ -171,6 +172,8 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
 | Second call (step 8) | someone calls while it rings | `INVITE` | SIP request | no |
 | Hung up while ringing (step 8) | the caller's red button | `CANCEL` | SIP request | no |
 | Re-`INVITE` (step 8) | the box changes the audio | `INVITE` with our tag | SIP request | yes, 2026-12-01 (holding) |
+| Held (step 8) | hold on a FRITZ!Fon | re-`INVITE` with `a=sendonly` | SIP request | yes, 2026-12-01 |
+| Taken back (step 8) | taking it back | re-`INVITE` with `a=sendrecv` | SIP request | yes, 2026-12-01 |
 | Call out's `200 OK` again (step 8) | the line's `ACK` lost | `200 OK` again | SIP response | no |
 | Unloading while dialing (step 8) | the entry is reloaded | `stop()` | the integration | no |
 | Conversation fails (step 4) | the pipeline or the line fails | an error raised in a turn | the error | no |
@@ -192,17 +195,17 @@ pipeline on the caller's voice and speaks the answer into the call, again and ag
    line in use and an assistant that cannot start a conversation).
 7. **A PIN by touch tones**: a caller not on the list (or withheld) may type a PIN, as for the box's answering
    machine, before the line listens.
-8. **More error paths of the protocol**: a second call while one rings, `CANCEL` while ringing, a re-`INVITE`, a
-   call out's `200 OK` again, unloading while dialing (More error paths; built, tests for each).
+8. **More error paths of the protocol**: a second call while one rings, `CANCEL` while ringing, a re-`INVITE`,
+   holding, a call out's `200 OK` again, unloading while dialing (More error paths; built, tests for each).
 9. **Error paths of the conversation**: a call left open with nobody on it, a pipeline that fails at once, a TTS at
    another sample rate, an announcement or a media player asked of the line; each with its trace.
 
 ## Open
 
-- Holding: a FRITZ!Fon holding the call (2026-12-01) sends a re-`INVITE` and plays the box's announcement ("Ihre
-  Verbindung wird gehalten") into the call, and the conversation agent answers it, turn after turn. Whether the line
-  stops listening while held depends on how the box marks the hold (the debug line of the re-`INVITE`). Holding on a
-  mobile is the mobile network's and never reaches the line.
+- A mailbox on a call out with `conversation` true: after the message the line listens on, and the conversation agent
+  answers the mailbox's menu ("Um die aufgezeichnete Nachricht zu senden, drücken Sie die Raute-Taste …", seen
+  2026-12-01) until the mailbox hangs up. Harmless, as the message is recorded; there is no hanging up by voice
+  (decision 15).
 - Sound quality through a mobile network (8 kHz); G.722 for calls from FRITZ!Fons.
 - Barge-in: the caller's audio while Mira speaks is dropped.
 - Mira treats the line as one of her satellites (an `assist_satellite` with a device; checked against mira-app

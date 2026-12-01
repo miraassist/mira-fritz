@@ -202,3 +202,10 @@ Feature: Calling Assist (docs/spec/line.md)
     Given the satellite's pipeline uses Home Assistant's built-in agent
     When mira_fritz.call is called
     Then the action fails and nothing is dialed
+
+  @step8
+  Scenario: LN-37 Held, the line stops listening; taken back, it listens again
+    Given a call on the line, the line listening
+    When the box sends a re-INVITE with a=sendonly
+    Then the turn being heard ends without an answer and no new turn starts
+    And when the box sends a re-INVITE with a=sendrecv, the tone comes and the line listens again
