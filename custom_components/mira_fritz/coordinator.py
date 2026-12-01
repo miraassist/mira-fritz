@@ -68,6 +68,8 @@ class FritzCoordinator(DataUpdateCoordinator[FritzData]):
     def monitor_connected(self, connected: bool) -> None:
         """The call monitor came or went: while it tells, asking is only a
         safety net."""
+        if connected and self.line is not None:
+            self.line.box_back()  # the box is there (line.md, decision 17)
         interval = SAFETY_INTERVAL if connected else SCAN_INTERVAL
         if self.update_interval != interval:
             self.update_interval = interval
@@ -100,6 +102,8 @@ class FritzCoordinator(DataUpdateCoordinator[FritzData]):
             calls = await self.hass.async_add_executor_job(self.box.calls, CALL_DAYS)
         except (CannotConnect, LoginRefused, MissingRight) as err:
             raise UpdateFailed(f"the FRITZ!Box did not answer: {err!r}") from err
+        if self.line is not None:
+            self.line.box_back()  # a read succeeded: the box is there (line.md, decision 17)
         if self.seen_up_to is None:
             await self._set_seen(max((c.id for c in calls), default=0))
         keys = {_message_key(m) for m in messages} | {f"call:{c.id}" for c in calls}

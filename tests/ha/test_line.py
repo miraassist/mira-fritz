@@ -1,6 +1,7 @@
-"""The phone line (docs/spec/line.md, steps 1 to 3 and 6): a FRITZ!Box played
+"""The phone line (docs/spec/line.md, steps 1 to 4 and 6): a FRITZ!Box played
 over UDP on localhost registers the line, calls it from inside or outside,
-hears it ring and greet, speaks into it and hangs up; and is called by it."""
+hears it ring and greet, speaks into it and hangs up; is called by it; and
+loses packets, goes away, refuses the line, or fails it."""
 
 from __future__ import annotations
 
@@ -13,7 +14,8 @@ import wave
 
 from homeassistant.components.assist_pipeline import PipelineEvent, PipelineEventType
 from homeassistant.exceptions import ServiceValidationError
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import entity_registry as er, issue_registry as ir
+from homeassistant.setup import async_setup_component
 import pytest
 
 from custom_components.mira_fritz import g711
@@ -44,6 +46,9 @@ class FakeBox(asyncio.DatagramProtocol):
         self.inbox: asyncio.Queue[tuple[Message, tuple]] = asyncio.Queue()
         self.rtp: asyncio.Queue[bytes] = asyncio.Queue()
         self.digest_ok = False
+        self.registers = 0  # REGISTERs received
+        self.ignore = 0  # REGISTERs to leave unanswered, as if lost; -1: all
+        self.refuse = False  # refuse the line's user and password
 
     def connection_made(self, transport) -> None:
         self.transport = transport
@@ -56,12 +61,19 @@ class FakeBox(asyncio.DatagramProtocol):
             self.inbox.put_nowait((msg, addr))
 
     def _register(self, msg: Message, addr) -> None:
+        self.registers += 1
+        if self.ignore:
+            self.ignore -= 1 if self.ignore > 0 else 0
+            return
         head = [("via", msg.get("via")), ("from", msg.get("from")), ("to", msg.get("to") + ";tag=box")]
         head += [("call-id", msg.get("call-id")), ("cseq", msg.get("cseq"))]
         auth = msg.get("authorization")
         if not auth:
             head.append(("www-authenticate", 'Digest realm="fritz.box", nonce="n0nce", qop="auth"'))
             self.transport.sendto(Message("SIP/2.0 401 Unauthorized", head).encode(), addr)
+            return
+        if self.refuse:
+            self.transport.sendto(Message("SIP/2.0 403 Forbidden", head).encode(), addr)
             return
         p = dict(re.findall(r'(\w+)="?([^",]*)"?', auth))
         ha1, ha2 = md5(f"{USER}:fritz.box:{PASSWORD}"), md5(f"REGISTER:{p['uri']}")
@@ -518,6 +530,145 @@ async def test_LN17_the_line_is_in_use(hass, box, entry, fritz, monkeypatch):
     assert await _call_out(hass) == {"result": "line_busy"}
     assert sip_box.inbox.empty()  # nothing dialed
     line._call.end()
+    await _unload(hass, entry)
+
+
+@pytest.fixture
+def fast_sip(monkeypatch):
+    """SIP's timers shortened: T1 10 ms, so 64·T1 is 0.64 s (0.5 s and 32 s in the spec)."""
+    monkeypatch.setattr("custom_components.mira_fritz.sip.T1", 0.01)
+    monkeypatch.setattr("custom_components.mira_fritz.sip.T2", 0.08)
+
+
+async def test_LN21_a_register_without_an_answer_is_sent_again(fritz, fast_sip):
+    box, _ = fritz
+    box.ignore = 1
+    line = await line_at(box)
+    assert box.registers == 3  # lost, sent again (then the digest's)
+    assert line.state == "registered"
+    line.stop()
+
+
+async def test_LN22_the_box_gone_and_back(fritz, fast_sip):
+    box, _ = fritz
+    line = await line_at(box)
+    box.ignore = -1
+    line.register()  # the refresh, unanswered
+    await asyncio.wait_for(_until(lambda: line.state == "lost"), WAIT)
+    assert not line.registered.is_set()
+    box.ignore = 0
+    line.box_back()
+    await asyncio.wait_for(line.registered.wait(), WAIT)
+    assert line.state == "registered"
+    line.stop()
+
+
+async def test_LN22_the_box_back_is_told_by_a_read_and_the_call_monitor(hass, box, entry, fritz, monkeypatch):
+    sip_box, _ = fritz
+
+    async def accept(self, audio_stream, **kwargs):
+        pass
+
+    line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    told: list[str] = []
+    monkeypatch.setattr(line, "box_back", lambda: told.append("back"))
+    await entry.runtime_data.async_refresh()
+    entry.runtime_data.monitor_connected(True)
+    assert told == ["back", "back"]
+    await _unload(hass, entry)
+
+
+async def test_LN23_a_refused_registration_is_a_repair(hass, box, entry, fritz, monkeypatch):
+    sip_box, _ = fritz
+    sip_box.refuse = True
+    assert await async_setup_component(hass, "repairs", {})
+    started: list[SipLine] = []
+    real_start = SipLine.start
+
+    async def start(self):
+        started.append(self)
+        self.box_addr = (LOCAL, sip_box.transport.get_extra_info("sockname")[1])
+        self.box, self.local_ip = LOCAL, LOCAL
+        await real_start(self)
+
+    async def source_ip(hass_, target_ip):
+        return LOCAL
+
+    monkeypatch.setattr(SipLine, "start", start)
+    monkeypatch.setattr("custom_components.mira_fritz.async_get_source_ip", source_ip)
+    hass.config_entries.async_update_entry(
+        entry, options={CONF_PHONEBOOKS: ["Telefonbuch"], CONF_LINE_USER: "wrong", CONF_LINE_PASSWORD: "wrong"}
+    )
+    await setup(hass, entry)
+    issue_id = f"line_refused_{entry.entry_id}"
+    issues = ir.async_get(hass)
+    await asyncio.wait_for(_until(lambda: issues.async_get_issue(DOMAIN, issue_id) is not None), WAIT)
+    # The fix saves the right user and password; the reload registers the line, and the repair goes.
+    sip_box.refuse = False
+    from homeassistant.components.repairs import repairs_flow_manager
+
+    manager = repairs_flow_manager(hass)
+    flow = await manager.async_init(DOMAIN, data={"issue_id": issue_id})
+    assert flow["step_id"] == "credentials"
+    done = await manager.async_configure(flow["flow_id"], {CONF_LINE_USER: USER, CONF_LINE_PASSWORD: PASSWORD})
+    assert done["type"] == "create_entry"
+    await hass.async_block_till_done()
+    assert entry.options[CONF_LINE_USER] == USER and entry.options[CONF_PHONEBOOKS] == ["Telefonbuch"]
+    await asyncio.wait_for(_until(lambda: issues.async_get_issue(DOMAIN, issue_id) is None), WAIT)
+    await _unload(hass, entry)
+
+
+async def test_LN24_a_taken_calls_200_ok_is_sent_again_until_the_ack(fritz, fast_sip):
+    box, media = fritz
+    line = await line_at(box)
+    taken: asyncio.Queue = asyncio.Queue()
+    line.on_call = taken.put_nowait
+    box.request("INVITE", line, body=offer(media.transport.get_extra_info("sockname")[1]))
+    assert (await box.final()).status == 200
+    assert (await box.final()).status == 200  # no ACK yet: sent again
+    box.request("ACK", line)
+    call = await asyncio.wait_for(taken.get(), WAIT)
+    assert line._call is call
+    line.stop()
+
+
+async def test_LN25_no_ack_at_all_gives_the_call_up(fritz, fast_sip):
+    box, media = fritz
+    line = await line_at(box)
+    box.request("INVITE", line, body=offer(media.transport.get_extra_info("sockname")[1]))
+    while (msg := await box.reply()).method != "BYE":
+        pass
+    assert msg.get("call-id") == "call-1"
+    assert not line.busy
+    line.stop()
+
+
+async def test_LN26_a_greeting_that_fails_refuses_the_call(fritz):
+    box, media = fritz
+    line = await line_at(box)
+
+    async def on_ring(call):
+        raise RuntimeError("the TTS is broken")
+
+    line.on_ring = on_ring
+    box.request("INVITE", line, body=offer(media.transport.get_extra_info("sockname")[1]))
+    assert (await box.final()).status == 503
+    await asyncio.wait_for(_until(lambda: not line.busy), WAIT)
+    line.stop()
+
+
+async def test_LN27_a_conversation_that_fails_hangs_up(hass, box, entry, fritz, monkeypatch):
+    sip_box, media = fritz
+
+    async def accept(self, audio_stream, **kwargs):
+        raise RuntimeError("the pipeline is gone")
+
+    line = await _line_entry(hass, entry, sip_box, accept, monkeypatch)
+    await take_call(sip_box, media, line)
+    bye, _ = await sip_box.request_of("BYE")
+    assert bye.get("call-id") == "call-1"
+    assert bye.first.startswith("BYE sip:**610@")  # to the caller's Contact, or its From
+    await asyncio.wait_for(_until(lambda: not line.busy), WAIT)
     await _unload(hass, entry)
 
 

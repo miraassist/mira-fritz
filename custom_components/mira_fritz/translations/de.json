@@ -218,5 +218,25 @@
     "line": {
       "name": "Telefon für Assist"
     }
+  },
+  "issues": {
+    "line_refused": {
+      "title": "Das Telefon für Assist kann sich nicht an der FRITZ!Box anmelden",
+      "fix_flow": {
+        "step": {
+          "credentials": {
+            "title": "Telefon für Assist neu anmelden",
+            "description": "Die FRITZ!Box hat Benutzername oder Kennwort des IP-Telefons abgelehnt. Gib sie so ein, wie sie in der FRITZ!Box für das IP-Telefon eingestellt sind (Telefonie → Telefoniegeräte → das IP-Telefon).",
+            "data": {
+              "line_user": "Benutzername des IP-Telefons",
+              "line_password": "Kennwort des IP-Telefons"
+            }
+          }
+        },
+        "abort": {
+          "entry_gone": "Die FRITZ!Box ist nicht mehr eingerichtet."
+        }
+      }
+    }
   }
 }

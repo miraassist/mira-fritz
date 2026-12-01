@@ -11,6 +11,7 @@
     "http",
     "media_source",
     "network",
+    "repairs",
     "tts"
   ],
   "documentation": "https://github.com/miraassist/mira-fritz",

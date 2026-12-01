@@ -106,3 +106,49 @@ Feature: Calling Assist (docs/spec/line.md)
     Given a call on the line
     When mira_fritz.call is called
     Then nothing is dialed and the action answers result "line_busy"
+
+  @step4
+  Scenario: LN-21 A REGISTER without an answer is sent again
+    Given the box does not answer the first REGISTER
+    When T1 has passed
+    Then the line sends the REGISTER again and is registered by its answer
+
+  @step4
+  Scenario: LN-22 The box gone, and back
+    Given the box answers no REGISTER
+    When 64·T1 have passed
+    Then the line is not registered
+    And when the box shows it is back, the line registers again
+
+  @step4
+  Scenario: LN-23 A refused registration is a repair
+    Given the box refuses the IP phone's user and password
+    When the line registers
+    Then Home Assistant shows the repair "line_refused"
+    And its fix saves a new user and password in the options
+    And the repair goes when the line is registered
+
+  @step4
+  Scenario: LN-24 A taken call's 200 OK is sent again until the ACK
+    Given a call that rings and is taken
+    When the box's ACK does not come
+    Then the line sends its 200 OK again, and the ACK that comes then takes the call
+
+  @step4
+  Scenario: LN-25 No ACK at all gives the call up
+    Given a call taken
+    When no ACK comes within 64·T1
+    Then the line sends BYE and is free again
+
+  @step4
+  Scenario: LN-26 A greeting that fails refuses the call
+    Given making the greeting raises an error
+    When a call rings
+    Then the line answers 503 Service Unavailable and is free again
+
+  @step4
+  Scenario: LN-27 A conversation that fails hangs up
+    Given a call taken
+    When a turn raises an error
+    Then the line sends BYE and is free again
+

@@ -218,5 +218,25 @@
     "line": {
       "name": "Phone for Assist"
     }
+  },
+  "issues": {
+    "line_refused": {
+      "title": "The phone for Assist cannot sign in to the FRITZ!Box",
+      "fix_flow": {
+        "step": {
+          "credentials": {
+            "title": "Sign the phone for Assist in again",
+            "description": "The FRITZ!Box refused the IP phone's user name or password. Enter them as they are set for the IP phone in the FRITZ!Box (Telephony → Telephony Devices → the IP phone).",
+            "data": {
+              "line_user": "IP phone's user name",
+              "line_password": "IP phone's password"
+            }
+          }
+        },
+        "abort": {
+          "entry_gone": "The FRITZ!Box is no longer set up."
+        }
+      }
+    }
   }
 }

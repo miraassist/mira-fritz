@@ -26,6 +26,28 @@ FRAME = 160
 # A call out that nobody answers is given up after this (line.md, decision 9): while it rings
 # the box sends nothing more that would end it, so a time is the only end; the safety net.
 RING_TIMEOUT = 30
+# SIP's own timers over UDP (RFC 3261, line.md, decision 16): a request or a 200 OK is sent again after
+# T1, 2·T1, … at most T2 apart (Timers E and G) and given up after 64·T1 (Timers F and H).
+T1 = 0.5
+T2 = 4.0
+
+
+async def _repeat(send: Callable[[], None], done: asyncio.Event) -> bool:
+    """Sends, and sends again as SIP over UDP wants, until `done` is set;
+    False when 64·T1 have passed without it."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + 64 * T1
+    interval = T1
+    while True:
+        send()
+        left = end - loop.time()
+        if left <= 0:
+            return False
+        try:
+            await asyncio.wait_for(done.wait(), min(interval, left))
+            return True
+        except TimeoutError:
+            interval = min(2 * interval, T2)
 
 
 def _token() -> str:
@@ -256,6 +278,7 @@ class Call:
     rtp: Rtp
     name: str = ""
     dialog: Dialog | None = None
+    acked: asyncio.Event = field(default_factory=asyncio.Event)
     ended: asyncio.Event = field(default_factory=asyncio.Event)
     on_end: list[Callable[[], None]] = field(default_factory=list)
 
@@ -276,7 +299,8 @@ class SipLine(asyncio.DatagramProtocol):
     """Registers at the box as `user`. A call rings while `on_ring` gets
     ready for it (the greeting), is taken when it is, and goes to `on_call`
     after the box's ACK. `dial` calls out (line.md, Calling out), `hang_up`
-    ends a call the line made."""
+    ends a call. `on_state` hears "registered", "refused" and "lost" (line.md,
+    Error paths); `box_back` registers again after "lost"."""
 
     def __init__(
         self,
@@ -293,6 +317,8 @@ class SipLine(asyncio.DatagramProtocol):
         self.box_addr = (box, box_port)
         self.on_call: Callable[[Call], None] = lambda _call: None
         self.on_ring: Callable[[Call], Awaitable[None]] = _ready
+        self.on_state: Callable[[str], None] = lambda _state: None
+        self.state = ""
         self.registered = asyncio.Event()
         self.port = 0
         self.transport: asyncio.DatagramTransport | None = None
@@ -301,6 +327,9 @@ class SipLine(asyncio.DatagramProtocol):
         self._cseq = 0
         self._authorized = False
         self._refresh: asyncio.TimerHandle | None = None
+        self._reg_task: asyncio.Task | None = None
+        self._reg_answered = asyncio.Event()
+        self._answering: set[asyncio.Task] = set()  # calls being taken
         self._call: Call | None = None
         self._pending: dict[str, Call] = {}  # answered, waiting for the ACK
         self._tags: dict[str, str] = {}
@@ -325,6 +354,10 @@ class SipLine(asyncio.DatagramProtocol):
     def stop(self) -> None:
         if self._refresh:
             self._refresh.cancel()
+        if self._reg_task:
+            self._reg_task.cancel()
+        for task in self._answering:
+            task.cancel()
         if self._call:
             self._call.end()
         if self.transport:
@@ -348,9 +381,34 @@ class SipLine(asyncio.DatagramProtocol):
         ]
         if authorization:
             headers.append(("authorization", authorization))
-        self._send(Message(f"REGISTER {uri} SIP/2.0", headers), self.box_addr)
+        msg = Message(f"REGISTER {uri} SIP/2.0", headers)
+        if self._reg_task:
+            self._reg_task.cancel()
+        self._reg_answered = asyncio.Event()
+        self._reg_task = asyncio.get_running_loop().create_task(self._register_until_answered(msg, self._reg_answered))
+
+    async def _register_until_answered(self, msg: Message, answered: asyncio.Event) -> None:
+        if not await _repeat(lambda: self._send(msg, self.box_addr), answered):
+            # The box is gone (line.md, decision 17): registering again when it is back.
+            _LOGGER.warning("the FRITZ!Box does not answer the IP phone's registration; registering again when it is back")
+            self.registered.clear()
+            self._set_state("lost")
+
+    def box_back(self) -> None:
+        """The box showed it is there (its call monitor, a read): registers
+        again when the registration was lost."""
+        if self.state == "lost":
+            self.register()
+
+    def _set_state(self, state: str) -> None:
+        if state != self.state:
+            self.state = state
+            self.on_state(state)
 
     def _registered(self, msg: Message) -> None:
+        if int(msg.get("cseq").split()[0]) != self._cseq or msg.status < 200:
+            return  # an answer to an earlier REGISTER, or a provisional one
+        self._reg_answered.set()
         if msg.status in (401, 407) and not self._authorized:
             self._authorized = True
             challenge = msg.get("www-authenticate") or msg.get("proxy-authenticate")
@@ -359,6 +417,8 @@ class SipLine(asyncio.DatagramProtocol):
         self._authorized = False
         if msg.status != 200:
             _LOGGER.warning("the FRITZ!Box refused the IP phone %s: %s", self.user, msg.first)
+            self.registered.clear()
+            self._set_state("refused")
             return
         expires = EXPIRES
         if m := re.search(r"expires=(\d+)", msg.get("contact")):
@@ -367,6 +427,9 @@ class SipLine(asyncio.DatagramProtocol):
             expires = int(msg.get("expires"))
         _LOGGER.info("registered at the FRITZ!Box as IP phone %s for %d s", self.user, expires)
         self.registered.set()
+        self._set_state("registered")
+        if self._refresh:
+            self._refresh.cancel()
         # The protocol's own refresh, at half the time granted (line.md).
         self._refresh = asyncio.get_running_loop().call_later(expires / 2, self.register)
 
@@ -409,25 +472,56 @@ class SipLine(asyncio.DatagramProtocol):
             _LOGGER.warning("a call offered neither PCMA nor PCMU; refused")
             self._reply(msg, addr, "488 Not Acceptable Here")
             return
-        asyncio.get_running_loop().create_task(self._answer(msg, addr, offer))
+        task = asyncio.get_running_loop().create_task(self._answer(msg, addr, offer))
+        self._answering.add(task)
+        task.add_done_callback(self._answering.discard)
 
     async def _answer(self, msg: Message, addr, offer: Offer) -> None:
         loop = asyncio.get_running_loop()
+        call_id = msg.get("call-id")
         _, rtp = await loop.create_datagram_endpoint(
             lambda: Rtp(offer.codec, (offer.host, offer.port)), local_addr=(self.local_ip, 0)
         )
         port = rtp.transport.get_extra_info("sockname")[1]
-        call = Call(msg.get("call-id"), rtp, caller_name(msg))
-        self._pending[call.call_id] = call
-        # It rings until the greeting is ready (line.md, Ringing and greeting): that is the signal to take it.
-        self._reply(msg, addr, "180 Ringing")
-        await self.on_ring(call)
-        self._reply(msg, addr, "200 OK", answer_sdp(self.local_ip, port, offer.codec))
+        # The call's dialog, so the line can hang it up too (line.md, Error paths).
+        local = f"{msg.get('to')};tag={self._tags.setdefault(call_id, _token()[:10])}"
+        target = _uri(msg.get("contact")) or _uri(msg.get("from"))
+        call = Call(call_id, rtp, caller_name(msg), Dialog(local, msg.get("from"), target, 0))
+        self._pending[call_id] = call
+        try:
+            # It rings until the greeting is ready (line.md, Ringing and greeting): that is the signal to take it.
+            self._reply(msg, addr, "180 Ringing")
+            try:
+                await self.on_ring(call)
+            except Exception:
+                # line.md, decision 20: a call without speech would be useless.
+                _LOGGER.exception("making the greeting failed; the call is refused")
+                self._reply(msg, addr, "503 Service Unavailable")
+                self._forget(call)
+                return
+            sdp = answer_sdp(self.local_ip, port, offer.codec)
+            if not await _repeat(lambda: self._reply(msg, addr, "200 OK", sdp), call.acked):
+                # line.md, decision 19.
+                _LOGGER.error("the FRITZ!Box never acknowledged a call taken; hanging up")
+                self._pending.pop(call_id, None)
+                self.hang_up(call)
+        except asyncio.CancelledError:
+            self._forget(call)
+            raise
+        except Exception:
+            _LOGGER.exception("taking a call failed")
+            self._forget(call)
+
+    def _forget(self, call: Call) -> None:
+        """A call that was not taken: its place on the line and its audio port freed."""
+        self._pending.pop(call.call_id, None)
+        call.rtp.close()
 
     def _ack(self, msg: Message, addr) -> None:
         call = self._pending.pop(msg.get("call-id"), None)
         if call is None:
             return
+        call.acked.set()
         self._call = call
         call.on_end.append(self._ended)
         _LOGGER.info("call taken (%s)", "PCMA" if call.rtp.codec == g711.PCMA else "PCMU")
@@ -535,7 +629,7 @@ class SipLine(asyncio.DatagramProtocol):
         self._request("BYE", target, call_id, local, msg.get("to"), state["cseq"] + 1, f"z9hG4bK{_token()}")
 
     def hang_up(self, call: Call) -> None:
-        """Ends a call the line made: BYE, and the call is over."""
+        """Ends a call, taken or made: BYE, and the call is over."""
         if call.dialog is None or call.ended.is_set():
             return
         call.dialog.cseq += 1

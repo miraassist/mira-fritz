@@ -10,7 +10,7 @@ import socket
 from homeassistant.components.network import async_get_source_ip
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
 
 from .box import Box
@@ -57,8 +57,26 @@ async def _start_line(hass: HomeAssistant, entry: FritzConfigEntry) -> SipLine:
     local_ip = await async_get_source_ip(hass, target_ip=box_ip)
     allowed = allowed_numbers(entry.options.get(CONF_LINE_ALLOWED, ""))
     line = SipLine(box_ip, entry.options[CONF_LINE_USER], entry.options[CONF_LINE_PASSWORD], local_ip, allowed)
+    line.on_state = lambda state: _line_state(hass, entry, state)
     await line.start()
     return line
+
+
+def _line_state(hass: HomeAssistant, entry: FritzConfigEntry, state: str) -> None:
+    """A refused registration is a repair until the line is registered (line.md, decision 18)."""
+    issue_id = f"line_refused_{entry.entry_id}"
+    if state == "refused":
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=True,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="line_refused",
+            data={"entry_id": entry.entry_id},
+        )
+    elif state == "registered":
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
 
 
 async def _options_changed(hass: HomeAssistant, entry: FritzConfigEntry) -> None:

@@ -174,6 +174,9 @@ class LineSatellite(AssistSatelliteEntity):
         return "answered"
 
     async def _converse_out(self, call: Call, message: str, conversation: bool) -> None:
+        await self._hanging_up_on_error(call, self._talk_out(call, message, conversation))
+
+    async def _talk_out(self, call: Call, message: str, conversation: bool) -> None:
         """Listens first, with the reason as the first turn's extra system
         prompt; hangs up when nothing was heard (decision 13) and, without a
         conversation, after the first answer; else turns until they hang up."""
@@ -206,6 +209,19 @@ class LineSatellite(AssistSatelliteEntity):
         self._call = None
 
     async def _converse(self, call: Call) -> None:
+        await self._hanging_up_on_error(call, self._talk(call))
+
+    async def _hanging_up_on_error(self, call: Call, talk) -> None:
+        """A conversation that fails hangs up instead of falling silent (line.md, decision 20)."""
+        try:
+            await talk
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("the conversation on the line failed; hanging up")
+            self._entry.runtime_data.line.hang_up(call)
+
+    async def _talk(self, call: Call) -> None:
         first, self._greeting = self._greeting, None
         while not call.ended.is_set():
             await self._turn(call, first or TONE, "greeting" if first else "tone")
